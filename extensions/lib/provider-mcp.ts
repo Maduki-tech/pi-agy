@@ -41,7 +41,7 @@ import {
   writeBridgeConfig,
   type LeanBridgeProfile,
 } from "./provider-mcp-config.js";
-import { truncate } from "./output.js";
+import { MAX_BRIDGED_RESULT_CHARS, truncate } from "./output.js";
 import { isBridgeInputWithinBudget } from "./bridge-input-budget.js";
 import { PROVIDER_DRIVER_IDLE_MS } from "./provider-driver.js";
 import { createReadOnlyBridgeTools, stringArg, toolText } from "./provider-mcp-tools.js";
@@ -70,14 +70,7 @@ const EVICTION_MIN_IDLE_MS = 1_000;
 const MAX_LEAN_TOOL_INFO_CHARS = 12_000;
 const MAX_BODY_BYTES = 1024 * 1024;
 
-/**
- * Characters of a Pi tool result relayed to agy. The bridge bounds what agy
- * sends in, so it bounds what it hands back: a tool that returns megabytes
- * would otherwise land whole in agy's context (and in the driver's stream).
- * `truncate` keeps head and tail and names how much it dropped, so an agent
- * can narrow the call instead of silently reading a cut payload.
- */
-export const MAX_BRIDGED_RESULT_CHARS = 64_000;
+export { MAX_BRIDGED_RESULT_CHARS };
 
 /** Relay-bound a Pi tool result; the marker distinguishes a cut payload from real content. */
 function boundedResultText(text: string): string {
@@ -107,6 +100,8 @@ export interface McpBridgeHandle {
   setParkHandler: (handler: BridgeParkHandler | undefined) => void;
   /** Deliver a Pi tool result to a parked call. False when unknown. */
   completePark: (callId: string, result: BridgeToolResult) => boolean;
+  /** True while an escalated call's result has not been fetched by agy. */
+  hasUnfetchedResult: (callId: string) => boolean;
   /** Fail every parked call (teardown, cancelled turns). */
   failAllParks: (message: string) => void;
   /** Release call IDs whose owning provider operation can no longer poll them. */
@@ -709,6 +704,7 @@ export async function startMcpBridge(
         parkHandler = handler;
       },
       completePark,
+      hasUnfetchedResult: (callId) => escalations.has(callId),
       failAllParks,
       discardParks,
       reapIdleSessions,

@@ -204,6 +204,7 @@ describe("session store", () => {
       system_prompt_hash: "s42-cccccccccccccccc",
       bridge_tools_key: "n1-hdeadbeef",
       usage_snapshot: { input: 120, output: 8, cache_read: 900 },
+      undelivered: [2],
     };
     await store.saveSession("/p", "c1", "flash-medium", undefined, undefined, undefined, undefined, anchor);
     assert.deepEqual((await store.getSession("/p"))?.last_transcript_anchor, anchor);
@@ -222,6 +223,11 @@ describe("session store", () => {
       usage_snapshot: { input: -1, output: 0, cache_read: 0 },
     });
     assert.equal(dropped?.usage_snapshot, undefined);
+    // An index outside the counted messages would replay the wrong message.
+    assert.deepEqual(
+      normalizeTranscriptAnchor({ count: 2, fingerprint: "m2-aaaaaaaaaaaaaaaa", undelivered: [-1, 1, 2, "0", 0.5] })?.undelivered,
+      [1],
+    );
   });
 
   it("collapses prompts into compact one-line summaries", () => {

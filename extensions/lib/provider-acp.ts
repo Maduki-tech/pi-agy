@@ -631,6 +631,11 @@ export class AcpProviderDriver {
     phase.resolve({ kind: "parked", park: parks[0]!, parks });
   }
 
+  /** True when agy ended the turn while Pi's tools were still running. */
+  get finishedWhileSuspended(): boolean {
+    return this.active?.pendingTerminal !== undefined;
+  }
+
   continueTurn(options?: {
     signal?: AbortSignal;
     timeoutMs?: number;

@@ -335,7 +335,10 @@ try {
     );
     assert.equal(final.stopReason, "stop");
     assert.ok(JSON.stringify(final.content).includes("bridge-contract-ok"));
-    assert.equal(firstToolResult, "bridge-contract-ok");
+    assert.equal(
+      firstToolResult,
+      "bridge-contract-ok\n\n[message added to the conversation while this tool ran; it may be from the user or an extension]:\nfinish the fixture",
+    );
 
     // The deny document must not depend on which Pi tools this session has. The
     // fixture declares no bash and no write, which is exactly the restricted

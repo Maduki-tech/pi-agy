@@ -1,5 +1,14 @@
 const DEFAULT_MAX_OUTPUT_CHARS = 8000;
 
+/**
+ * Characters of a Pi tool result relayed to agy. The bridge bounds what agy
+ * sends in, so it bounds what it hands back: a tool that returns megabytes
+ * would otherwise land whole in agy's context (and in the driver's stream).
+ * `truncate` keeps head and tail and names how much it dropped, so an agent
+ * can narrow the call instead of silently reading a cut payload.
+ */
+export const MAX_BRIDGED_RESULT_CHARS = 64_000;
+
 /** Human-facing relative age for an ISO timestamp ("5m ago", "2h ago", …). */
 export function describeWhen(iso: string): string {
   const ms = Date.now() - Date.parse(iso);

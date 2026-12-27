@@ -62,6 +62,7 @@ export {
 import { withDirLock } from "./lock.js";
 import { buildAgyDenySettings, agySettingsPath, readAgyUserPermissions } from "./permissions.js";
 import type { McpBridgeHandle } from "./provider-mcp.js";
+import { MAX_BRIDGED_RESULT_CHARS, truncate } from "./output.js";
 import type { BridgeToolDef } from "./provider-tools.js";
 import {
   getProviderResume,
@@ -223,6 +224,8 @@ export interface ProviderTurnResult {
   usage?: NormalizedProviderUsage;
   /** Cumulative conversation usage after this turn, for the session store. */
   usageSnapshot?: ValidatedAgyUsage;
+  /** Bridge calls whose latest delivery agy never received. */
+  undeliveredCallIds?: string[];
 }
 
 /**
@@ -239,6 +242,8 @@ export function getProviderRunner(dir: string, sessionId?: string): ProviderTurn
     driverOwner: symbol;
     failure?: Error;
     parks: Set<string>;
+    /** Calls whose delivery came after the call, or agy's whole turn, had ended. */
+    missed: Set<string>;
     driver?: AgyProviderDriver | AcpProviderDriver;
     bridge?: McpBridgeHandle;
     /** User-visible degradation note for this turn, when the bridge was unusable. */
@@ -274,6 +279,11 @@ export function getProviderRunner(dir: string, sessionId?: string): ProviderTurn
     owned.assertValid();
     const result = toRunEnd(end);
     if (result.kind === "parked") return { ...result, ownership: owned };
+    // Releasing discards unfetched results, so read them first.
+    const undelivered = [...owned.parks].filter(
+      (callId) => owned.missed.has(callId) || owned.bridge?.hasUnfetchedResult(callId),
+    );
+    if (undelivered.length > 0) result.result.undeliveredCallIds = undelivered;
     release(owned, new Error("agy provider operation completed"));
     if (owned.warning) result.result.warnings = [...(result.result.warnings ?? []), owned.warning];
     // A refused native call is the failure mode this policy exists to avoid
@@ -301,6 +311,7 @@ export function getProviderRunner(dir: string, sessionId?: string): ProviderTurn
         const owned: Operation = {
           driverOwner: Symbol(),
           parks: new Set(),
+          missed: new Set(),
           assertValid: () => { if (owned.failure) throw owned.failure; },
         };
         operation = owned;
@@ -429,8 +440,10 @@ export function getProviderRunner(dir: string, sessionId?: string): ProviderTurn
         throw new Error("agy provider tool delivery does not belong to the suspended operation");
       }
       try {
+        const finished = owned.driver!.finishedWhileSuspended;
         for (const delivery of deliveries) {
-          bridge.completePark(delivery.callId, { text: delivery.text, isError: delivery.isError });
+          const accepted = bridge.completePark(delivery.callId, { text: delivery.text, isError: delivery.isError });
+          if (finished || !accepted) owned.missed.add(delivery.callId);
         }
         const end = await owned.driver!.continueTurn({
           signal: resumeSignal, timeoutMs: resumeTimeoutMs,
@@ -989,6 +1002,36 @@ function hasUserMessageAfterToolCall(messages: ProviderTranscriptMessage[], tool
   return userMessagesAfterToolCall(messages, toolCallId).length > 0;
 }
 
+/** Least room a tool result keeps when long messages share its delivery. */
+const MIN_RESULT_CHARS_WITH_MESSAGES = 8_000;
+
+/**
+ * Append mid-tool messages to a tool result within the bridge's relay cap. The
+ * messages reserve their room first, so the result is what gets shortened.
+ *
+ * Pi gives extension messages and shell output the user role too, so the label
+ * must not claim that the user wrote them.
+ */
+function appendMidToolMessages(result: string, messages: string[]): string {
+  if (messages.length === 0) return result;
+  const added = truncate(
+    messages.map((text) =>
+      `\n\n[message added to the conversation while this tool ran; it may be from the user or an extension]:\n${text}`,
+    ).join(""),
+    MAX_BRIDGED_RESULT_CHARS - MIN_RESULT_CHARS_WITH_MESSAGES,
+  );
+  return truncate(result, MAX_BRIDGED_RESULT_CHARS - added.length) + added;
+}
+
+/** A user-role message sent to agy inside a tool delivery. */
+interface MidToolMessage {
+  /** Bridge call whose delivery carries it. */
+  callId: string;
+  /** Position among non-system messages, checked against the fingerprint. */
+  index: number;
+  fingerprint: string;
+}
+
 interface SuspendedToolCall {
   toolCallId: string;
   park: ProviderToolPark;
@@ -1008,6 +1051,8 @@ interface SuspendedTurn {
   lean: boolean;
   /** Image staging cleanups owned by the suspended turn. */
   imageCleanups: Array<() => Promise<void>>;
+  /** Mid-tool messages delivered so far this turn; agy may not have fetched them. */
+  midToolMessages: MidToolMessage[];
   diagnostics?: ProviderDiagnostics;
 }
 
@@ -1240,7 +1285,9 @@ export function createAgyStreamSimple(
         let activeSystemPromptHash = textFingerprint(activeSystemPrompt ?? "");
         let activeBridgeToolsKey = "";
         let lean = false;
+        const midToolMessages: MidToolMessage[] = [];
         if (prior && hasCompleteDelivery) {
+          midToolMessages.push(...prior.midToolMessages);
           lean = prior.lean;
           executedRawModelId = prior.rawModelId;
           activeSystemPrompt = prior.systemPrompt;
@@ -1273,21 +1320,24 @@ export function createAgyStreamSimple(
               });
             }
           }
-          // Pi injects a steer right after the tool results. The transcript
-          // anchor counts it as consumed when this turn ends, so this delivery
-          // is its only way to agy. Parallel calls share one assistant message:
-          // any of them locates the steers.
+          // Pi injects a steer right after the tool results, so it travels with
+          // the last one. Parallel calls share one assistant message: any of
+          // them locates the steers.
           const steers = userMessagesAfterToolCall(messages, prior.calls[0].toolCallId);
           const steerImages = await stageImages(collectImageBlocks(steers), dir);
           resumeCleanups.push(steerImages.cleanup);
-          for (const steer of steers) {
-            const text = textOfContent(steer.content, (block) => {
+          const carrier = deliveries[deliveries.length - 1];
+          carrier.text = appendMidToolMessages(carrier.text, steers.map((steer) =>
+            textOfContent(steer.content, (block) => {
               const file = steerImages.paths.get(block);
               return file && `[attached image saved at ${file} — open it with your file tools to view it]`;
-            }).trim();
-            deliveries[deliveries.length - 1].text +=
-              `\n\n[user message received while this tool ran — follow it as a new user instruction]:\n${text}`;
-          }
+            }).trim()));
+          const conversational = messages.filter((message) => message.role !== "system");
+          midToolMessages.push(...steers.map((steer) => ({
+            callId: carrier.callId,
+            index: conversational.indexOf(steer),
+            fingerprint: transcriptFingerprint([steer]),
+          })));
           try {
             startActivity(lean, executedRawModelId);
             end = await runner.resume(
@@ -1441,6 +1491,7 @@ export function createAgyStreamSimple(
             bridgeToolsKey: activeBridgeToolsKey,
             lean,
             imageCleanups: pendingImageCleanups,
+            midToolMessages,
             diagnostics: turnDiagnostics,
           };
           for (const toolCall of toolCalls) {
@@ -1535,6 +1586,16 @@ export function createAgyStreamSimple(
         if (result.conversationId) {
           resumeByModel.set(model.id, { id: result.conversationId, lean });
           const consumed = transcriptAnchor(messages);
+          // The anchor covers every message, so name the ones agy finished
+          // without. The fingerprint drops messages a context hook added to an
+          // earlier request only.
+          const conversational = messages.filter((message) => message.role !== "system");
+          const undelivered = midToolMessages
+            .filter(({ callId, index, fingerprint }) =>
+              result.undeliveredCallIds?.includes(callId) &&
+              index < conversational.length &&
+              transcriptFingerprint([conversational[index]]) === fingerprint)
+            .map(({ index }) => index);
           const syncState: ConversationSyncState | undefined =
             result.aborted || result.timedOut
               ? undefined
@@ -1546,6 +1607,7 @@ export function createAgyStreamSimple(
                   syncedInputFingerprint: consumed.fingerprint,
                   syncedAssistantFingerprint: transcriptFingerprint([output]),
                   ...(result.usageSnapshot ? { usageSnapshot: result.usageSnapshot } : {}),
+                  ...(undelivered.length > 0 ? { undelivered } : {}),
                 };
           if (syncState) syncByModel.set(model.id, syncState);
           else syncByModel.delete(model.id);
@@ -1573,6 +1635,7 @@ export function createAgyStreamSimple(
                     bridgeToolsKey: syncState.bridgeToolsKey,
                     lean,
                     ...(result.usageSnapshot ? { usageSnapshot: result.usageSnapshot } : {}),
+                    undelivered,
                   })
                 : { ...consumed, ...(lean ? { provider_lean: true } : {}) },
               sessionId,

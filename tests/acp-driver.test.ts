@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { after, before, test } from "node:test";
+import { after, before, mock, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { AcpProviderDriver } from "../extensions/lib/provider-acp.js";
+import { closeProviderDrivers, createAgyStreamSimple, type ProviderTranscriptMessage } from "../extensions/lib/provider.js";
+import { DEFAULT_PARK_ESCALATE_MS } from "../extensions/lib/provider-mcp.js";
 import type { ProviderDriverProfile, ProviderDriverTurn } from "../extensions/lib/provider-driver.js";
 
 const FAKE_AGENT = fileURLToPath(new URL("./fixtures/fake-agy-acp-agent.mjs", import.meta.url));
@@ -188,3 +190,61 @@ test("ACP driver maps a denied native tool call to nativeDenials", async () => {
     await driver.close();
   }
 });
+
+for (const escalated of [false, true]) {
+  test(`ACP engine ${escalated ? "replays a steer agy finished without" : "delivers a steer with the tool result"}`, { timeout: 15_000 }, async () => {
+    const dir = await mkdtemp(path.join(root, "work-"));
+    const agentDir = await mkdtemp(path.join(root, "agent-"));
+    const log = path.join(dir, "agent.log");
+    const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+    process.env.FAKE_ACP_LOG = log;
+    await writeFile(path.join(agentDir, "agy-config.json"), '{"providerEngine":"acp"}');
+    const nativeSetTimeout = globalThis.setTimeout;
+    const timers = escalated ? mock.method(globalThis, "setTimeout", ((callback: () => void, ms?: number) =>
+      // Stay above the park batch window: the call must park before it escalates.
+      nativeSetTimeout(callback, ms === DEFAULT_PARK_ESCALATE_MS ? 250 : ms)) as typeof setTimeout) : undefined;
+    const run = async (messages: ProviderTranscriptMessage[]): Promise<ProviderTranscriptMessage> => {
+      const events: Array<Record<string, unknown>> = [];
+      await new Promise<void>((resolve) => {
+        createAgyStreamSimple({
+          createStream: () => ({ push: (event) => { events.push(event); }, end: () => resolve() }),
+          getSystemPrompt: () => "Be helpful.",
+        }, {
+          dir, entries: [{ full: "fake-model", id: "fake-model" }],
+          tools: [{ name: "read", description: "Read", parameters: { type: "object" } }],
+        })({ id: "fake-model" }, messages, {});
+      });
+      const done = events.find((event) => event.type === "done");
+      assert.ok(done, JSON.stringify(events.at(-1)));
+      return done.message as ProviderTranscriptMessage;
+    };
+    const logged = async (event: string) => (await readLog(log)).filter((entry) => entry.event === event);
+    try {
+      const transcript: ProviderTranscriptMessage[] = [{ role: "user", content: "CALL_TOOL" }];
+      const parked = await run(transcript);
+      const call = (parked.content as Array<{ type: string; id: string }>).find((block) => block.type === "toolCall");
+      assert.ok(call);
+      if (escalated) {
+        for (let n = 0; n < 200 && !(await logged("tool_result")).length; n++) await new Promise((resolve) => nativeSetTimeout(resolve, 5));
+        assert.match(JSON.stringify(await logged("tool_result")), /STILL RUNNING/);
+      }
+      transcript.push(parked,
+        { role: "toolResult", toolCallId: call.id, toolName: "read", content: "output", isError: false },
+        { role: "user", content: "STEER" });
+      transcript.push(await run(transcript), { role: "user", content: "NEXT" });
+      assert.equal(JSON.stringify(await logged("tool_result")).includes("STEER"), !escalated);
+      await run(transcript);
+      const prompts = (await logged("request")).filter((entry) => entry.method === "session/prompt");
+      const last = JSON.stringify(prompts.at(-1));
+      assert.match(last, /NEXT/);
+      assert.equal(last.includes("STEER"), escalated);
+      assert.ok(!last.includes("CALL_TOOL"), "must stay a delta prompt");
+    } finally {
+      timers?.mock.restore();
+      await closeProviderDrivers();
+      if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    }
+  });
+}
