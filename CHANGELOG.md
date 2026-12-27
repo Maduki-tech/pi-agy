@@ -5,7 +5,7 @@ reasoning belong in the commit body. Group by release only; themed subsections a
 for releases big enough to need them.
 -->
 
-## Unreleased
+## 0.12.0
 
 - **Changed default:** if the Pi tool bridge fails, a chat turn now stops before agy starts, instead of letting agy use its own shell and file tools without asking. Your next message tries again. Set `"providerBridgeFallback": true` for the old behavior.
 - Messages you send while a Pi tool runs now reach agy with the tool's result, or with your next prompt if agy finished without reading it. Results over about 10 KB arrive in pages, with those messages on the first page.
