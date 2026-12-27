@@ -225,7 +225,7 @@ describe("agy doctor", () => {
     const agentDir = await mkdtemp(path.join(os.tmpdir(), "pi-agy-doctor-agent-"));
     await writeFile(
       path.join(agentDir, "agy-config.json"),
-      JSON.stringify({ defaultModel: "not-a-model", skipPermissions: "yes", providerBridge: "no", providerLean: "yes" }),
+      JSON.stringify({ defaultModel: "not-a-model", skipPermissions: "yes", providerBridge: "no", providerBridgeFallback: "yes", providerLean: "yes" }),
     );
     await writeFile(path.join(agentDir, "agy-sessions.json"), "{broken");
     const usage = JSON.stringify({
@@ -243,6 +243,7 @@ describe("agy doctor", () => {
         assert.match(report.text, /providerBridge must be boolean \(fails closed\)/);
         assert.match(report.text, /bridge state unknown \(providerBridge must be boolean\)/);
         assert.match(report.text, /providerLean must be boolean/);
+        assert.match(report.text, /providerBridgeFallback must be boolean \(fails closed\)/);
         assert.match(report.text, /! Sessions: .*contains invalid JSON/);
       } finally {
         if (previousDir === undefined) delete process.env.PI_CODING_AGENT_DIR;

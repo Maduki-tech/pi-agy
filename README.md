@@ -85,7 +85,8 @@ You can also ask Pi in plain language, for example "use agy to review this modul
 **What can change your files**
 
 - **Chatting:** agy's own shell and file-writing tools are blocked, so edits and commands go through Pi's tools. Pi doesn't ask before each tool call unless you've added an extension that does.
-- **If the tool bridge isn't available:** agy uses its own shell and file tools for that turn, without asking, and pi-agy tells you after the answer. The same access applies whenever you turn the bridge off with `/agy bridge off`.
+- **If the tool bridge fails:** the turn stops before agy starts, and your next message tries the bridge again. To let agy continue with its own shell and file tools instead, without asking, set `providerBridgeFallback` to `true`. pi-agy then tells you after the answer.
+- **With the bridge turned off** (`/agy bridge off`): agy always uses its own shell and file tools, without asking.
 - **Delegating with `accept-edits`:** you approve the run once. After that, agy can edit files and run commands without asking again. To block its shell and file-writing tools, set `skipPermissions` to `false`.
 - **Not restricted:** agy can read files itself, and any MCP servers you've configured in `agy` stay available to it.
 
@@ -129,6 +130,7 @@ Configuration is optional. Settings live in `~/.pi/agent/agy-config.json`, or in
 | `defaultModel` | `flash-medium` | Model Pi uses for `agy_execute` when none is chosen. `/agy` asks you instead |
 | `skipPermissions` | `true` | Lets `accept-edits` runs use agy's own shell and file-writing tools. `false` blocks them |
 | `providerBridge` | `true` | Gives chat models Pi's tools and blocks agy's own shell and file-writing tools |
+| `providerBridgeFallback` | `false` | Lets a chat turn use agy's own shell and file tools, without asking, when the bridge fails |
 | `providerEngine` | `stream-json` | How chat models connect to `agy`: `stream-json` or `acp` |
 | `providerLean` | `false` | Experimental lean mode |
 | `defaultModelCommand` | none | Shell command that prints the default model for `agy_execute`. Used only if `defaultModel` is not set |

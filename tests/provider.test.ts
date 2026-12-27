@@ -8,6 +8,7 @@ import { withTimingFakeAgy, awaitNativeTurn, awaitWithWatchdog, nativeSetTimeout
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import {
+  bridgeBlockedMessage,
   bridgeUnavailableNote,
   closeProviderSession,
   describeBridgeListings,
@@ -142,6 +143,14 @@ describe("bridge degradation", () => {
     assert.match(note, /agy's own file and shell tools/);
     assert.match(note, /\/agy doctor/);
     assert.match(note, /restarting Pi/);
+  });
+
+  it("explains a blocked turn and every way forward", () => {
+    const message = bridgeBlockedMessage({ dir: "/repo", reason: "it failed to start: no port" });
+    assert.match(message, /unusable for \/repo \(it failed to start: no port\), so this turn was not started/);
+    for (const way of [/again to retry/, /\/agy doctor/, /restart Pi/, /\/agy bridge off/, /"providerBridgeFallback": true/]) {
+      assert.match(message, way);
+    }
   });
 
   it("names a refused native tool and the bridge state behind it", () => {
@@ -2733,7 +2742,65 @@ describe("provider default runner", () => {
     });
   });
 
-  it("runs natively with a visible warning when bridge startup returns no handle", async (t) => {
+  for (const engine of ["stream-json", "acp"]) {
+    it(`never launches agy without the bridge by default, and retries the next turn (${engine})`, async (t) => {
+      const dir = await mkdtemp(path.join(os.tmpdir(), "pi-agy-bridge-blocked-"));
+      t.after(() => rm(dir, { recursive: true, force: true }));
+      const raw = JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "fixture" } }) + "\n";
+      await withFakeAgy(raw, async (bin) => {
+        const agentDir = process.env.PI_CODING_AGENT_DIR!;
+        const { mkdir } = await import("node:fs/promises");
+        await mkdir(agentDir, { recursive: true });
+        const config = path.join(agentDir, "agy-config.json");
+        const bridgeRoot = path.join(agentDir, "pi-agy-bridge");
+        await writeFile(bridgeRoot, "not a directory", { flag: "wx" });
+        const request: ProviderTurnRequest = {
+          fullModel: "gemini-3.8-flash", prompt: "fixed fixture", dir,
+          signal: new AbortController().signal, timeoutMs: 30_000, skipPermissions: true, bridgedTools: [],
+        };
+        const runner = getProviderRunner(dir);
+        // A malformed opt-in must not open the fallback either.
+        for (const fallback of [undefined, false, "true"]) {
+          await writeFile(config, JSON.stringify({ providerEngine: engine, providerBridgeFallback: fallback }));
+          await assert.rejects(runner.run(request), /it failed to start.*this turn was not started/);
+        }
+        assert.deepEqual(await readFakeAgyArgs(bin), [], "agy must not start");
+        assert.ok(getProviderStatus(dir).bridgeFailure, "doctor must still see the failure");
+
+        // The cause clears on its own: no reset or restart needed.
+        await rm(bridgeRoot);
+        await writeFile(config, "{}");
+        assert.equal((await expectRunResult(runner.run(request))).warnings, undefined);
+        assert.equal(getProviderStatus(dir).bridgeFailure, undefined);
+        const launches = await readFakeAgyArgs(bin);
+        assert.equal(launches.length, 1);
+        assert.ok(launches[0].includes("--settings"), "the retried turn must carry the Pi tool policy");
+      });
+    });
+  }
+
+  it("blocks a turn whose running bridge cannot advertise its tools", async (t) => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "pi-agy-bridge-catalog-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const raw = JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "fixture" } }) + "\n";
+    await withFakeAgy(raw, async (bin) => {
+      const runner = getProviderRunner(dir);
+      const request: ProviderTurnRequest = {
+        fullModel: "gemini-3.8-flash", prompt: "fixed fixture", dir,
+        signal: new AbortController().signal, timeoutMs: 30_000, skipPermissions: true, bridgedTools: [],
+      };
+      const broken = { get description(): string { throw new Error("stale module"); } } as ProviderTurnRequest["bridgedTools"][number];
+      await assert.rejects(
+        runner.run({ ...request, bridgedTools: [broken] }),
+        /tool catalog is unusable: stale module.*this turn was not started/,
+      );
+      assert.deepEqual(await readFakeAgyArgs(bin), [], "agy must not start");
+      // The same running bridge serves the next turn once its tools are valid.
+      assert.equal((await expectRunResult(runner.run(request))).warnings, undefined);
+    });
+  });
+
+  it("runs natively with a visible warning when providerBridgeFallback allows it", async (t) => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "pi-agy-bridge-start-failure-"));
     t.after(() => rm(dir, { recursive: true, force: true }));
     const raw = JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "fixture" } }) + "\n";
@@ -2754,8 +2821,9 @@ describe("provider default runner", () => {
         bridgedTools: [],
       };
       const runner = getProviderRunner(dir);
-      // A broken bridge must not become a dead end: the turn runs, says so, and
-      // deliberately leaves the deny policy out so agy's own tools work.
+      await writeFile(path.join(agentDir, "agy-config.json"), '{"providerBridgeFallback":true}');
+      // The user opted in: the turn runs, says so, and deliberately leaves the
+      // deny policy out so agy's own tools work.
       const degraded = await expectRunResult(runner.run(request));
       assert.equal(degraded.text, "fixture");
       assert.match(degraded.warnings?.join("\n") ?? "", /Pi tool bridge is unusable/);

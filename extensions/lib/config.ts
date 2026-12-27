@@ -86,6 +86,11 @@ export interface AgyConfig {
    * `--add-dir`. Default `true`. Set `false` to run provider turns plain.
    */
   providerBridge?: boolean;
+  /**
+   * Run a provider turn on agy's own shell and file tools when the bridge is
+   * enabled but unusable. Default `false`: the turn stops before agy starts.
+   */
+  providerBridgeFallback?: boolean;
   /** Experimental: load a Pi-tool-only agent for stream-json provider turns. */
   providerLean?: boolean;
   /** Provider transport: `acp` (agy acp) or `stream-json` (default). */
@@ -167,6 +172,10 @@ export async function loadAgyConfigState(
     // A malformed bridge setting must never silently open new surface.
     config.providerBridge = false;
     bridgePolicy = "invalid";
+  }
+  // Malformed values stay unset, which is the closed default.
+  if (typeof record.providerBridgeFallback === "boolean") {
+    config.providerBridgeFallback = record.providerBridgeFallback;
   }
   if (typeof record.providerLean === "boolean") config.providerLean = record.providerLean;
   if (record.providerEngine === "acp" || record.providerEngine === "stream-json") {
