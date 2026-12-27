@@ -196,6 +196,10 @@ for (const escalated of [false, true]) {
     const dir = await mkdtemp(path.join(root, "work-"));
     const agentDir = await mkdtemp(path.join(root, "agent-"));
     const log = path.join(dir, "agent.log");
+    const home = await mkdtemp(path.join(root, "home-steer-"));
+    await mkdir(path.join(home, ".gemini", "antigravity-cli"), { recursive: true });
+    const previousHome = process.env.HOME;
+    process.env.HOME = home;
     const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
     process.env.PI_CODING_AGENT_DIR = agentDir;
     process.env.FAKE_ACP_LOG = log;
@@ -243,6 +247,8 @@ for (const escalated of [false, true]) {
     } finally {
       timers?.mock.restore();
       await closeProviderDrivers();
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
       if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
       else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
     }
