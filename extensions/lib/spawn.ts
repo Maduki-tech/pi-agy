@@ -8,6 +8,7 @@
  */
 
 import { createRequire } from "node:module";
+import { agyChildEnv, agyCommand } from "./agy-env.js";
 
 const _require = createRequire(import.meta.url);
 
@@ -90,8 +91,9 @@ export async function runPreflightCommand(
   if (signal?.aborted) throw new Error(`${label} was cancelled`);
   const spawn = getSpawn();
   const timeout = Math.max(1, Math.min(PREFLIGHT_TIMEOUT_MS, timeoutMs ?? PREFLIGHT_TIMEOUT_MS));
-  const child = spawn("agy", args, {
+  const child = spawn(agyCommand(), args, {
     cwd,
+    env: agyChildEnv(),
     stdio: ["ignore", capture ? "pipe" : "ignore", "pipe"],
     // Managed manually below so cancellation kills the process group.
     detached: process.platform !== "win32",
@@ -229,8 +231,9 @@ function spawnAgyInternal(
       reject(withConversationId("agy was cancelled", { response: "" }));
       return;
     }
-    const child = spawn("agy", args, {
+    const child = spawn(agyCommand(), args, {
       cwd: options.dir,
+      env: agyChildEnv(),
       stdio: ["ignore", "pipe", "pipe"],
       // Managed manually so abort/timeout kills nested tool processes too.
       detached: process.platform !== "win32",

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, mock, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { survivesLateLogCheck } from "./helpers.js";
 import { AcpProviderDriver } from "../extensions/lib/provider-acp.js";
 import { closeProviderDrivers, createAgyStreamSimple, type ProviderTranscriptMessage } from "../extensions/lib/provider.js";
 import { DEFAULT_PARK_ESCALATE_MS } from "../extensions/lib/provider-mcp.js";
@@ -91,6 +92,7 @@ test("ACP driver runs a turn, configures model/thinking, and maps exact usage", 
   const entries = await readLog(log);
   const start = entries.find((entry) => entry.event === "start");
   assert.ok(Array.isArray(start?.args) && start.args.includes("acp"));
+  assert.deepEqual(start?.env, { autoUpdate: "true", autoCompact: "99%" });
   assert.ok(start?.args.includes("--add-dir"));
   assert.ok(start?.args.includes("--dangerously-skip-permissions"));
   const configSets = entries.filter((entry) => entry.method === "session/set_config_option");
@@ -234,7 +236,7 @@ for (const escalated of [false, true]) {
         assert.match(JSON.stringify(await logged("tool_result")), /STILL RUNNING/);
       }
       transcript.push(parked,
-        { role: "toolResult", toolCallId: call.id, toolName: "read", content: "output", isError: false },
+        { role: "toolResult", toolCallId: call.id, toolName: "read", content: "output ".repeat(3_000), isError: false }, // paged: the fake agent reads page 1 only
         { role: "user", content: "STEER" });
       transcript.push(await run(transcript), { role: "user", content: "NEXT" });
       assert.equal(JSON.stringify(await logged("tool_result")).includes("STEER"), !escalated);
@@ -254,3 +256,64 @@ for (const escalated of [false, true]) {
     }
   });
 }
+
+test("ACP driver ignores old retry lines once the turn has moved on", async () => {
+  for (const change of [{ text: "recovered" }, { suspended: true }, { pendingParks: [{ callId: "p" }] }]) {
+    const driver = new AcpProviderDriver({ backendWatchMs: 60_000, backendRetries: 3 });
+    try {
+      const run = driver.turn(profile(await mkdtemp(path.join(root, "work-"))), turn("SILENT_RETRY_429", { timeoutMs: 30_000 }));
+      run.catch(() => undefined);
+      const inner = driver as unknown as { logPath?: string };
+      assert.equal(await survivesLateLogCheck(driver, () => inner.logPath, change), true, JSON.stringify(change));
+    } finally {
+      await driver.close();
+    }
+  }
+});
+
+test("ACP driver leaves no temp directories after a failed start", async () => {
+  const tmp = await mkdtemp(path.join(root, "tmp-"));
+  const previous = { TMPDIR: process.env.TMPDIR, HOME: process.env.HOME };
+  const driver = new AcpProviderDriver();
+  try {
+    process.env.TMPDIR = tmp;
+    process.env.HOME = path.join(tmp, "missing-home");
+    const dir = await mkdtemp(path.join(root, "work-"));
+    for (let n = 0; n < 2; n++) {
+      await assert.rejects(driver.turn(profile(dir, { settingsJson: "{}" }), turn("hello")), /unreadable/);
+    }
+    await driver.close();
+    assert.deepEqual(await readdir(tmp), []);
+  } finally {
+    await driver.close();
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test("ACP driver stops silent retried requests from agy's log", async () => {
+  const dir = await mkdtemp(path.join(root, "work-"));
+  const log = path.join(root, "backend-retry.log");
+  process.env.FAKE_ACP_LOG = log;
+  const driver = new AcpProviderDriver({ backendWatchMs: 20, backendRetries: 3 });
+  try {
+    const started = performance.now();
+    await assert.rejects(
+      driver.turn(profile(dir), turn("SILENT_RETRY_429", { timeoutMs: 30_000 })),
+      /agy quota exceeded:.*HTTP 429/,
+    );
+    assert.ok(performance.now() - started < 10_000, "backend retry watch took too long");
+    const entries = await readLog(log);
+    const start = entries.find((entry) => entry.event === "start");
+    assert.ok((start?.args as string[]).includes("--log-file"));
+
+    await assert.rejects(
+      driver.turn(profile(dir), turn("SILENT_RETRY_503", { timeoutMs: 30_000 })),
+      /agy backend unavailable:.*HTTP 503/,
+    );
+  } finally {
+    await driver.close();
+  }
+});

@@ -48,6 +48,7 @@ The `/model` list comes from your installed `agy`, so new models appear without 
 
 - **Tools:** the model can use the tools active in your Pi session. pi-agy calls this connection the *tool bridge*.
 - **Images:** you can attach images to your messages.
+- **Long tool results:** agy replaces results over about 10 KB with a link to a file, which the model may not open. pi-agy sends longer results in pages instead, so the model always sees the start and can keep reading.
 - **Resuming:** when you reopen a Pi session, pi-agy continues the same agy conversation when it can.
 - **Messages while a tool runs:** agy receives them with the tool's result, or with your next prompt if it finished without reading that result.
 
@@ -70,6 +71,8 @@ If you leave out the mode, model or task, Pi asks you for it.
 | `sandbox` | Run a task under agy's own `--sandbox` restrictions |
 
 Before an `accept-edits` run, pi-agy shows the task, the model, any uncommitted changes, and the project's check command if it finds one. Afterwards, in a git repository, it lists the files that changed. Files that already had uncommitted changes are marked separately, because pi-agy can't tell whose edits they contain.
+
+After any delegated run, pi-agy warns you if a file agy says it wrote isn't there, or if one it says it deleted still is.
 
 You can also ask Pi in plain language, for example "use agy to review this module". Pi then calls the `agy_execute` tool, which can also:
 
@@ -137,6 +140,15 @@ Configuration is optional. Settings live in `~/.pi/agent/agy-config.json`, or in
 | `quotaBalancing` | `false` | Switches the `agy_execute` default to Claude Sonnet after heavy recent Gemini use. Used only if `defaultModel` and `defaultModelCommand` are not set |
 
 If the file exists but can't be read, chat turns stop with an error, and delegated runs can't use agy's own shell and file-writing tools until you fix it.
+
+Environment variables:
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `PI_AGY_COMMAND` | `agy` | Runs a specific `agy` program, such as a pinned copy. `AGY_BINARY` also works |
+| `PI_AGY_BACKEND_RETRIES` | `3` | In chat, how many failed attempts agy makes before pi-agy stops the turn with a quota error. Server errors get twice as many. `0` turns this off |
+| `AGY_CLI_DISABLE_AUTO_UPDATE` | `true` | Stops agy updating itself while pi-agy is using it. Set by pi-agy unless you set it |
+| `AGY_CLI_AUTO_COMPACT_OVERRIDE` | `99%` | In chat, delays agy's own conversation compaction so Pi's runs first. Set by pi-agy unless you set it |
 
 ## Advanced
 

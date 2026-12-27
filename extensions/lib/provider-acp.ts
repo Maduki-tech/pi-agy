@@ -14,6 +14,7 @@
  */
 
 import type { Dirent } from "node:fs";
+import { mkdtempSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -41,6 +42,12 @@ import {
 } from "./provider-driver.js";
 import { ZERO_USAGE_BASELINE, type NormalizedProviderUsage, type ValidatedAgyUsage } from "./provider-usage.js";
 import { collectAgyWarnings } from "./stderr.js";
+import { agyChildEnv, agyCommand } from "./agy-env.js";
+import {
+  classifyFailedAttempt,
+  parseFailedAttemptLine,
+  resolveBackendRetries,
+} from "./backend-retries.js";
 
 const LIFECYCLE_LIMIT = 24;
 const MAX_TURN_TEXT_CHARS = 512_000;
@@ -192,6 +199,9 @@ interface AcpActiveTurn {
   pendingTerminal?: { kind: "done"; end: DriverTurnEnd } | { kind: "error"; error: Error };
   timer?: NodeJS.Timeout;
   timeoutMs: number;
+  /** Set when agy's log shows a request repeatedly failing with 429/5xx. */
+  backendFailure?: string;
+  backendTimer?: NodeJS.Timeout;
   usageBaseline?: ValidatedAgyUsage;
   onText?: (delta: string) => void;
   onThinking?: (delta: string) => void;
@@ -209,6 +219,10 @@ export class AcpProviderDriver {
   private sessionConfigOptions: AcpConfigOption[] = [];
   private configuredKey?: string;
   private denyHome?: string;
+  private logDir?: string;
+  private logPath?: string;
+  private logOffset = 0;
+  private logPartial = "";
   private currentProfile?: ProviderDriverProfile;
   private boundConversationId?: string;
   private active?: AcpActiveTurn;
@@ -229,10 +243,84 @@ export class AcpProviderDriver {
 
   private readonly parkBatchMs: number = PARK_BATCH_MS;
   private readonly idleMs: number = PROVIDER_DRIVER_IDLE_MS;
+  private readonly backendWatchMs: number = 2_000;
+  private readonly backendRetries: number = resolveBackendRetries();
 
-  constructor(options: { idleMs?: number; parkBatchMs?: number } = {}) {
+  constructor(options: {
+    idleMs?: number;
+    parkBatchMs?: number;
+    backendWatchMs?: number;
+    backendRetries?: number;
+  } = {}) {
     if (options.idleMs !== undefined) this.idleMs = options.idleMs;
     if (options.parkBatchMs !== undefined) this.parkBatchMs = options.parkBatchMs;
+    if (options.backendWatchMs !== undefined) this.backendWatchMs = Math.max(1, options.backendWatchMs);
+    if (options.backendRetries !== undefined) this.backendRetries = resolveBackendRetries(options.backendRetries);
+  }
+
+  private clearBackendWatch(active: AcpActiveTurn): void {
+    if (active.backendTimer) {
+      clearInterval(active.backendTimer);
+      active.backendTimer = undefined;
+    }
+  }
+
+  private armBackendWatch(active: AcpActiveTurn): void {
+    this.clearBackendWatch(active);
+    if (this.closed || this.backendRetries <= 0) return;
+    this.logPartial = "";
+    try {
+      this.logOffset = this.logPath ? statSync(this.logPath).size : 0;
+    } catch {
+      this.logOffset = 0;
+    }
+    active.backendTimer = setInterval(() => {
+      if (this.active !== active || active.settled || active.abandoned || active.suspended) {
+        this.clearBackendWatch(active);
+        return;
+      }
+      if (active.text.trim()) {
+        this.clearBackendWatch(active);
+        return;
+      }
+      void this.checkBackendLog(active);
+    }, this.backendWatchMs);
+    active.backendTimer.unref?.();
+  }
+
+  /** Any answer, tool call or phase end means agy's request got through. */
+  private isAwaitingBackend(active: AcpActiveTurn): boolean {
+    return this.active === active && !active.settled && !active.abandoned && !active.suspended &&
+      !active.text.trim() && active.pendingParks.length === 0;
+  }
+
+  private async checkBackendLog(active: AcpActiveTurn): Promise<void> {
+    const logPath = this.logPath;
+    if (!logPath || !this.isAwaitingBackend(active)) return;
+    let content: Buffer;
+    try {
+      content = await readFile(logPath);
+    } catch {
+      return;
+    }
+    // The turn can move on while the log is being read.
+    if (this.logPath !== logPath || !this.isAwaitingBackend(active)) return;
+    if (content.length <= this.logOffset) return;
+    const chunk = this.logPartial + content.subarray(this.logOffset).toString("utf8");
+    this.logOffset = content.length;
+    const lines = chunk.split("\n");
+    this.logPartial = lines.pop() ?? "";
+    for (const line of lines) {
+      const failed = parseFailedAttemptLine(line);
+      if (!failed) continue;
+      const verdict = classifyFailedAttempt(failed, this.backendRetries);
+      if (!verdict) continue;
+      this.log(`backend-retry:${verdict.kind}:${failed.status}:${failed.attempt}`);
+      active.backendFailure = verdict.message;
+      active.timedOut = true;
+      active.controller.abort();
+      return;
+    }
   }
 
   private log(event: string): void {
@@ -319,6 +407,7 @@ export class AcpProviderDriver {
     });
     this.bindSignal(active, turn.signal);
     this.armTurnTimer(active, turn.timeoutMs);
+    this.armBackendWatch(active);
 
     const promptPromise = this.client!.prompt(this.sessionId!, turn.prompt, {
       signal: active.controller.signal,
@@ -375,6 +464,7 @@ export class AcpProviderDriver {
     active.timer = undefined;
     if (active.parkBatchTimer) clearTimeout(active.parkBatchTimer);
     active.parkBatchTimer = undefined;
+    this.clearBackendWatch(active);
   }
 
   private releaseActive(active: AcpActiveTurn): void {
@@ -452,6 +542,10 @@ export class AcpProviderDriver {
   }
 
   private onPromptResolved(active: AcpActiveTurn, result: { stopReason?: string; usage?: AcpUsage | null }): void {
+    if (active.backendFailure) {
+      this.settleError(active, new Error(active.backendFailure));
+      return;
+    }
     const { usage, snapshot } = this.usageFor(active, result.usage);
     const cancelled = result.stopReason === "cancelled";
     if (cancelled && (active.aborted || active.timedOut)) {
@@ -469,6 +563,10 @@ export class AcpProviderDriver {
 
   private onPromptFailed(active: AcpActiveTurn, error: unknown): void {
     if (this.active !== active || active.abandoned) return;
+    if (active.backendFailure) {
+      this.settleError(active, new Error(active.backendFailure));
+      return;
+    }
     if (error instanceof AcpAbortError) {
       if (active.aborted || active.timedOut) {
         const flags = active.timedOut ? { timedOut: true } : { aborted: true };
@@ -622,6 +720,7 @@ export class AcpProviderDriver {
     active.suspended = true;
     if (active.timer) clearTimeout(active.timer);
     active.timer = undefined;
+    this.clearBackendWatch(active);
     if (active.onAbort) {
       active.onAbort();
       active.onAbort = undefined;
@@ -663,6 +762,7 @@ export class AcpProviderDriver {
       if (options?.onActivity) active.onActivity = options.onActivity;
       this.bindSignal(active, options?.signal);
       this.armTurnTimer(active, options?.timeoutMs ?? active.timeoutMs);
+      this.armBackendWatch(active);
     });
   }
 
@@ -716,6 +816,12 @@ export class AcpProviderDriver {
     const denyHome = this.denyHome;
     this.denyHome = undefined;
     if (denyHome) await rm(denyHome, { recursive: true, force: true }).catch(() => undefined);
+    const logDir = this.logDir;
+    this.logDir = undefined;
+    this.logPath = undefined;
+    this.logOffset = 0;
+    this.logPartial = "";
+    if (logDir) await rm(logDir, { recursive: true, force: true }).catch(() => undefined);
   }
 
   private async openClient(profile: ProviderDriverProfile, resumeConversationId?: string): Promise<void> {
@@ -735,13 +841,25 @@ export class AcpProviderDriver {
       args.push("--dangerously-skip-permissions");
     }
     this.denyHome = denyHome;
+    // After staging, which can throw: closeClient only cleans up a started client.
+    if (this.backendRetries > 0) {
+      try {
+        this.logDir = mkdtempSync(path.join(os.tmpdir(), "pi-agy-acp-log-"));
+        this.logPath = path.join(this.logDir, "agy.log");
+        args.push("--log-file", this.logPath);
+      } catch {
+        this.logDir = undefined;
+        this.logPath = undefined;
+      }
+    }
     this.currentProfile = profile;
     this.stderrWarnings.clear();
     this.stderrWarningBuffer = "";
     const client = new AcpClient({
-      command: "agy",
+      command: agyCommand(),
       args,
       cwd: profile.dir,
+      env: agyChildEnv(process.env, { autoCompact: true }),
       requestTimeoutMs: 120_000,
       abortGraceMs: 5_000,
       onSessionUpdate: (sessionId, update) => this.handleUpdate(sessionId, update),

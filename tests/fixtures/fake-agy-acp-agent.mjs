@@ -7,7 +7,18 @@ const logPath = process.env.FAKE_ACP_LOG;
 const log = (entry) => {
   if (logPath) appendFileSync(logPath, `${JSON.stringify(entry)}\n`);
 };
-log({ event: "start", args: process.argv.slice(2) });
+const agentArgs = process.argv.slice(2);
+const logFileArg = agentArgs.indexOf("--log-file");
+const agyLogFile = logFileArg >= 0 ? agentArgs[logFileArg + 1] : undefined;
+log({
+  event: "start",
+  args: agentArgs,
+  env: {
+    autoUpdate: process.env.AGY_CLI_DISABLE_AUTO_UPDATE,
+    autoCompact: process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE,
+  },
+});
+const pendingPromptIds = new Set();
 
 let nextServerId = 500;
 const pendingServer = new Map();
@@ -77,6 +88,18 @@ async function answerPrompt(id, params) {
     log({ event: "tool_result", result: await client.callTool({ name: "read", arguments: {} }) });
     await client.close();
   }
+  if (text.includes("SILENT_RETRY")) {
+    const failure = text.includes("503")
+      ? "transport error (Unavailable, HTTP 503): No capacity available"
+      : "transport error (ResourceExhausted, HTTP 429): quota exhausted";
+    if (agyLogFile) {
+      appendFileSync(
+        agyLogFile,
+        `I1227 10:55:31.153570       1 run.go:308] Run: attempt ${text.includes("503") ? 6 : 3} failed (${failure}), retrying in 4s\n`,
+      );
+    }
+    return; // Silent: the driver must cancel from the log watch.
+  }
   if (text.includes("PERMISSION_DENY")) {
     sendUpdate(sessionId, { sessionUpdate: "tool_call", toolCallId: "t1", name: "run_command", title: "printf x", status: "in_progress" });
     const outcome = await askServer("session/request_permission", {
@@ -94,11 +117,13 @@ async function answerPrompt(id, params) {
       status: "failed",
       rawOutput: "permission check failed for unsupported: Permission denied. Matches user-configured deny rule.",
     });
+    pendingPromptIds.delete(id);
     sendResult(id, { stopReason: "end_turn" });
     return;
   }
   sendUpdate(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ACP " } });
   sendUpdate(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "OK" } });
+  pendingPromptIds.delete(id);
   sendResult(id, {
     stopReason: "end_turn",
     usage: {
@@ -158,10 +183,15 @@ input.on("line", (line) => {
     return;
   }
   if (method === "session/prompt") {
+    pendingPromptIds.add(id);
     void answerPrompt(id, params);
     return;
   }
-  if (method === "session/cancel") return;
+  if (method === "session/cancel") {
+    for (const pending of pendingPromptIds) sendResult(pending, { stopReason: "cancelled" });
+    pendingPromptIds.clear();
+    return;
+  }
   if (method === "session/close") {
     sendResult(id, {});
     return;

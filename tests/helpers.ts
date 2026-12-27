@@ -3,6 +3,33 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { resetPreflightCache } from "../extensions/lib/preflight.js";
 
+/**
+ * Run one backend-log check and change the turn while its file read is still
+ * pending; returns whether the turn survived.
+ */
+export async function survivesLateLogCheck(
+  driver: unknown,
+  logPath: () => string | undefined,
+  change: Record<string, unknown>,
+): Promise<boolean> {
+  type Turn = Record<string, unknown> & { controller?: AbortController };
+  const inner = driver as { active?: Turn; checkBackendLog(turn: Turn): Promise<void> };
+  const { readFile: read } = await import("node:fs/promises");
+  for (let n = 0; n < 400; n++) {
+    const file = logPath();
+    if (inner.active && file && (await read(file, "utf8").catch(() => "")).includes("failed (")) break;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  const active = inner.active!;
+  const before = Object.fromEntries(Object.keys(change).map((key) => [key, active[key]]));
+  const check = inner.checkBackendLog(active);
+  Object.assign(active, change);
+  await check;
+  const survived = inner.active === active && active.settled !== true && active.controller?.signal.aborted !== true;
+  Object.assign(active, before);
+  return survived;
+}
+
 export async function withFakeAgy<T>(
   output: string,
   fn: (bin: string) => Promise<T>,
@@ -45,6 +72,7 @@ export async function withFakeAgy<T>(
     `#!/usr/bin/env bash
 set -eu
 dir="$(cd "$(dirname "$0")" && pwd)"
+printf '%s\\n' "\${AGY_CLI_DISABLE_AUTO_UPDATE-}" > "$dir/env"
 count_file="$dir/invocations"
 n=$(cat "$count_file" 2>/dev/null || echo 0)
 echo $((n + 1)) > "$count_file"

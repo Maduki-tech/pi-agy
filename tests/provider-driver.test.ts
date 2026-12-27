@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
-import { chmod, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, it, mock } from "node:test";
@@ -13,6 +13,13 @@ import {
   type ProviderDriverOutcome,
   type ProviderDriverProfile,
 } from "../extensions/lib/provider-driver.js";
+import {
+  classifyFailedAttempt,
+  parseFailedAttemptLine,
+  resolveBackendRetries,
+  statusFromAttemptError,
+} from "../extensions/lib/backend-retries.js";
+import { survivesLateLogCheck } from "./helpers.js";
 
 const profile: ProviderDriverProfile = {
   dir: "",
@@ -52,10 +59,13 @@ async function withPersistentFakeAgy<T>(fn: (controls: FakeControls) => Promise<
 set -eu
 dir="$(cd "$(dirname "$0")" && pwd)"
 printf '%s\\n' "$@" > "$dir/args-$(date +%s%N)-$$"
+printf '%s\\n' "\${AGY_CLI_DISABLE_AUTO_UPDATE-}" "\${AGY_CLI_AUTO_COMPACT_OVERRIDE-}" > "$dir/env"
 resume=""
 prev=""
+logfile=""
 for a in "$@"; do
   if [ "$prev" = "--conversation" ]; then resume="$a"; fi
+  if [ "$prev" = "--log-file" ]; then logfile="$a"; fi
   prev="$a"
 done
 startup_delay=$(cat "$dir/startup-delay" 2>/dev/null || echo 0)
@@ -70,6 +80,12 @@ while IFS= read -r _line; do
   if [ "$mode" = "record-input" ]; then printf '%s\\n' "$_line" >> "$dir/input.ndjson"; fi
   printf '%s\\n' '{"event":"init","init":{"model":"fake"}}'
   if [ "$mode" = "hang" ] || [ "$mode" = "ready-empty" ]; then continue; fi
+  if [ "$mode" = "log-retry" ]; then
+    attempt=$(cat "$dir/attempt" 2>/dev/null || echo 3)
+    retry_error=$(cat "$dir/retry-error" 2>/dev/null || echo "transport error (ResourceExhausted, HTTP 429): quota")
+    printf 'I1227 10:55:31.153570       1 run.go:308] Run: attempt %s failed (%s), retrying in 4s\n' "$attempt" "$retry_error" >> "$logfile"
+    continue
+  fi
   if [ "$mode" = "ready-text" ]; then
     printf '%s\\n' "{\\"event\\":\\"step_update\\",\\"step_update\\":{\\"step_type\\":\\"agent_response\\",\\"text_delta\\":\\"live-$n \\"}}"
     continue
@@ -964,4 +980,119 @@ describe("provider quota rejection guidance", () => {
       });
     });
   }
+});
+
+describe("agy log failed-attempt diagnostics", () => {
+  const line429 =
+    "I1202 08:14:07.806013     519 run.go:308] Run: attempt 2 failed (transport error (ResourceExhausted, HTTP 429): Resource has been exhausted), retrying in 4s";
+  const line503 =
+    "I1202 08:14:07.806013     519 run.go:308] Run: attempt 3 failed (transport error (Unavailable, HTTP 503): No capacity available), retrying in 4s";
+
+  it("parses agy retry lines and classifies their status", () => {
+    assert.deepEqual(parseFailedAttemptLine(line429), {
+      attempt: 2,
+      status: 429,
+      error: "transport error (ResourceExhausted, HTTP 429): Resource has been exhausted",
+    });
+    assert.equal(parseFailedAttemptLine(line503)?.status, 503);
+    assert.equal(parseFailedAttemptLine("I1227 10:55:31 resolver.go:87] Model resolved"), undefined);
+    assert.equal(parseFailedAttemptLine("Run: attempt 1 failed (x), retrying in 4s"), undefined);
+    assert.equal(statusFromAttemptError("Error 503, Message: overloaded"), 503);
+    assert.equal(statusFromAttemptError("rpc error: code = 429"), undefined);
+    assert.equal(statusFromAttemptError("(Unavailable): try later"), 503);
+  });
+
+  it("only stops after the configured attempts for quota/5xx answers", () => {
+    assert.equal(classifyFailedAttempt(parseFailedAttemptLine(line429)!, 3), undefined);
+    const quota = classifyFailedAttempt(parseFailedAttemptLine(line429)!, 2);
+    assert.equal(quota?.kind, "quota");
+    assert.match(quota!.message, /HTTP 429/);
+    assert.equal(classifyFailedAttempt({ attempt: 5, status: 503, error: "busy" }, 3), undefined, "5xx gets twice the attempts");
+    const backend = classifyFailedAttempt({ attempt: 6, status: 503, error: "busy" }, 3);
+    assert.equal(backend?.kind, "backend");
+    assert.match(backend!.message, /HTTP 503/);
+    assert.equal(classifyFailedAttempt({ attempt: 5, status: 400, error: "bad request" }, 3), undefined);
+    assert.equal(classifyFailedAttempt(parseFailedAttemptLine(line503)!, 0), undefined);
+  });
+
+  it("stops a silent provider turn early when agy's log reports repeated 429s", async () => {
+    await withPersistentFakeAgy(async (controls) => {
+      await controls.setMode("log-retry");
+      await writeFile(path.join(controls.bin, "attempt"), "3");
+      await writeFile(
+        path.join(controls.bin, "retry-error"),
+        "transport error (ResourceExhausted, HTTP 429): quota exhausted",
+      );
+      const driver = track(
+        new AgyProviderDriver({ backendWatchMs: 20, backendRetries: 3, inactivityMs: 60_000 }),
+      );
+      const dir = await tempDir();
+      const started = performance.now();
+      await assert.rejects(
+        driver.turn({ ...profile, dir }, turnOptions({ timeoutMs: 30_000 })),
+        /agy quota exceeded:.*HTTP 429/,
+      );
+      assert.ok(performance.now() - started < 10_000, "backend retry watch took too long");
+      const argFiles = (await readdir(controls.bin)).filter((name) => name.startsWith("args-"));
+      const args = await Promise.all(argFiles.map((name) => readFile(path.join(controls.bin, name), "utf8")));
+      assert.ok(args.some((text) => text.includes("--log-file")), "spawn did not pass --log-file");
+    });
+  });
+
+  for (const change of [{ text: "recovered" }, { suspended: true }, { pendingParks: [{ callId: "p" }] }]) {
+    it(`ignores old retry lines once the turn has moved on (${Object.keys(change)[0]})`, async () => {
+      await withPersistentFakeAgy(async (controls) => {
+        await controls.setMode("log-retry");
+        const driver = track(new AgyProviderDriver({ backendWatchMs: 60_000, backendRetries: 3 }));
+        const run = driver.turn({ ...profile, dir: await tempDir() }, turnOptions({ timeoutMs: 30_000 }));
+        run.catch(() => undefined);
+        const inner = driver as unknown as { worker?: { logPath?: string } };
+        assert.equal(await survivesLateLogCheck(driver, () => inner.worker?.logPath, change), true);
+      });
+    });
+  }
+
+  it("falls back to the default when the retry setting is blank or invalid", () => {
+    const previous = process.env.PI_AGY_BACKEND_RETRIES;
+    try {
+      for (const [value, expected] of [["", 3], ["  ", 3], ["x", 3], ["-1", 3], ["0", 0], ["5", 5]] as const) {
+        process.env.PI_AGY_BACKEND_RETRIES = value;
+        assert.equal(resolveBackendRetries(), expected, JSON.stringify(value));
+      }
+    } finally {
+      if (previous === undefined) delete process.env.PI_AGY_BACKEND_RETRIES;
+      else process.env.PI_AGY_BACKEND_RETRIES = previous;
+    }
+  });
+
+  it("reports a silent repeated 503 as a backend-unavailable error", async () => {
+    await withPersistentFakeAgy(async (controls) => {
+      await controls.setMode("log-retry");
+      await writeFile(path.join(controls.bin, "attempt"), "6");
+      await writeFile(
+        path.join(controls.bin, "retry-error"),
+        "transport error (Unavailable, HTTP 503): No capacity available",
+      );
+      const driver = track(
+        new AgyProviderDriver({ backendWatchMs: 20, backendRetries: 3, inactivityMs: 60_000 }),
+      );
+      const dir = await tempDir();
+      await assert.rejects(
+        driver.turn({ ...profile, dir }, turnOptions({ timeoutMs: 30_000 })),
+        /agy backend unavailable:.*HTTP 503/,
+      );
+    });
+  });
+});
+
+it("provider children disable auto-update and keep Pi ahead of agy compaction", async () => {
+  await withPersistentFakeAgy(async (controls) => {
+    const driver = track(new AgyProviderDriver());
+    const dir = await tempDir();
+    const end = await driver.turn({ ...profile, dir }, turnOptions());
+    assert.equal(end.kind, "done");
+    const env = (await readFile(path.join(controls.bin, "env"), "utf8")).split("\n");
+    assert.equal(env[0], "true");
+    assert.equal(env[1], "99%");
+  });
 });

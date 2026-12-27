@@ -4,6 +4,7 @@ import { normalizeAgyOutputSchema, readAgyStructuredOutput } from "./structured-
 import { validateModelSelector, type AgyModelSelector } from "./model-selection.js";
 import type { AgyModelId } from "./provider-models.js";
 import { stat } from "node:fs/promises";
+import * as path from "node:path";
 
 import {
   buildAgyPrompt,
@@ -80,6 +81,14 @@ export interface AgyExecutionDetails {
   subagents?: AgyObservedSubagent[];
   /** Bounded tool actions refused by agy's headless permission policy. */
   denied_actions?: AgyDeniedAction[];
+  /** File targets from DONE tool steps that exist on disk. */
+  files_verified?: string[];
+  /** File targets from DONE tool steps that are missing on disk. */
+  files_missing?: string[];
+  /** File targets from DONE delete steps that still exist on disk. */
+  files_not_deleted?: string[];
+  /** Command lines from DONE `run_command` steps. */
+  commands_run?: string[];
   changed_files?: string[];
   preexisting_files?: string[];
   context_mode?: AgyContextMode;
@@ -94,6 +103,36 @@ export interface AgyExecutionDetails {
 export interface AgyExecutionResult {
   text: string;
   details: AgyExecutionDetails;
+}
+
+/**
+ * Check files agy claimed to write against the workspace. agy can report a
+ * refused write as a DONE step with an overall SUCCESS, so existence on disk
+ * is the only reliable evidence; missing paths must never pass as work done.
+ */
+export async function verifyReportedFiles(
+  files: readonly string[] | undefined,
+  workspace: string,
+): Promise<{ verified: string[]; missing: string[] }> {
+  const verified: string[] = [];
+  const missing: string[] = [];
+  for (const file of files ?? []) {
+    const absolute = path.isAbsolute(file) ? file : path.resolve(workspace, file);
+    const exists = await stat(absolute).then(
+      () => true,
+      () => false,
+    );
+    (exists ? verified : missing).push(file);
+  }
+  return { verified, missing };
+}
+
+/** One evidence problem as a bounded list, or nothing when there is none. */
+function describeEvidence(files: readonly string[], problem: string): string {
+  if (!files.length) return "";
+  const shown = files.slice(0, 12).map((file) => `- ${file}`);
+  if (files.length > shown.length) shown.push(`- … ${files.length - shown.length} more`);
+  return `${files.length} file(s) ${problem}:\n${shown.join("\n")}`;
 }
 
 export async function executeAgyTask(
@@ -296,6 +335,14 @@ export async function executeAgyTask(
           ? formatAgyUsage(quota, options.model_id ?? resolveAgyModelId(model, options.tier))
           : undefined;
         if (quotaSummary) text = `${text}\n\n## agy quota snapshot\n${quotaSummary}`;
+        const reportedFiles = await verifyReportedFiles(run.files_written, options.dir);
+        const notDeleted = (await verifyReportedFiles(run.files_deleted, options.dir)).verified;
+        const evidence = [
+          // A later command can legitimately move or remove a written file.
+          describeEvidence(reportedFiles.missing, "the agent reported writing do not exist on disk (never written, or moved or removed later)"),
+          describeEvidence(notDeleted, "the agent reported deleting still exist on disk"),
+        ].filter(Boolean);
+        if (evidence.length) text += `\n\n## agy evidence warning\n${evidence.join("\n\n")}`;
         let changedFiles: string[] | undefined;
         let preexistingFiles: string[] | undefined;
         // The agy run itself is complete; from here, an expiring budget or a
@@ -332,6 +379,10 @@ export async function executeAgyTask(
             duration_seconds: run.duration_seconds,
             subagents: run.subagents,
             denied_actions: run.denied_actions,
+            ...(reportedFiles.verified.length ? { files_verified: reportedFiles.verified } : {}),
+            ...(reportedFiles.missing.length ? { files_missing: reportedFiles.missing } : {}),
+            ...(notDeleted.length ? { files_not_deleted: notDeleted } : {}),
+            ...(run.commands_run?.length ? { commands_run: run.commands_run } : {}),
             changed_files: changedFiles,
             preexisting_files: preexistingFiles,
             context_mode: options.context ?? "none",
