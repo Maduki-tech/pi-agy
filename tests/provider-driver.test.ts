@@ -1046,11 +1046,40 @@ describe("agy log failed-attempt diagnostics", () => {
         const driver = track(new AgyProviderDriver({ backendWatchMs: 60_000, backendRetries: 3 }));
         const run = driver.turn({ ...profile, dir: await tempDir() }, turnOptions({ timeoutMs: 30_000 }));
         run.catch(() => undefined);
-        const inner = driver as unknown as { worker?: { logPath?: string } };
-        assert.equal(await survivesLateLogCheck(driver, () => inner.worker?.logPath, change), true);
+        assert.equal(await survivesLateLogCheck(driver, change), true);
       });
     });
   }
+
+  it("still catches retries after a resumed phase even when preamble text exists", async () => {
+    await withPersistentFakeAgy(async (controls) => {
+      await controls.setMode("log-retry");
+      const driver = track(new AgyProviderDriver({ backendWatchMs: 60_000, backendRetries: 3 }));
+      const dir = await tempDir();
+      const run = driver.turn({ ...profile, dir }, turnOptions({ timeoutMs: 30_000 }));
+      const inner = driver as unknown as {
+        active?: { text: string };
+        armBackendWatch(turn: unknown): void;
+        backendWatch: { logPath?: string; check(): Promise<void> };
+      };
+      // Wait for the fake agy to write its 429 retry lines, then simulate a
+      // resumed phase that already carries preamble text from before a tool call.
+      for (let n = 0; n < 400; n++) {
+        const file = inner.backendWatch.logPath;
+        if (inner.active && file && (await readFile(file, "utf8").catch(() => "")).includes("failed (")) break;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      const { appendFile } = await import("node:fs/promises");
+      inner.active!.text = "Checking the file first.";
+      inner.armBackendWatch(inner.active!);
+      await appendFile(
+        inner.backendWatch.logPath!,
+        "I1202 08:14:07.806013 519 run.go:308] Run: attempt 3 failed (HTTP 429 RESOURCE_EXHAUSTED), retrying in 4s\n",
+      );
+      await inner.backendWatch.check();
+      await assert.rejects(run, /agy quota exceeded:.*HTTP 429/);
+    });
+  });
 
   it("falls back to the default when the retry setting is blank or invalid", () => {
     const previous = process.env.PI_AGY_BACKEND_RETRIES;

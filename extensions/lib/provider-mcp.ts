@@ -87,38 +87,26 @@ const MAX_RETAINED_RESULTS = 16;
 
 /** Split a result into page-sized UTF-8 chunks; each page fits the inline cap. */
 function buildResultPages(text: string, handle: string): string[] {
-  const chunks: string[] = [];
-  let rest = text;
+  const buffer = Buffer.from(text, "utf8");
   const chunkBudget = MAX_INLINE_RESULT_BYTES - PAGE_NOTE_RESERVE_BYTES;
-  while (rest.length > 0) {
-    const { chunk, rest: next } = takeUtf8Prefix(rest, chunkBudget);
-    chunks.push(chunk);
-    rest = next;
-  }
-  const totalBytes = Buffer.byteLength(text, "utf8");
-  const totalPages = chunks.length;
-  let start = 0;
-  return chunks.map((chunk, index) => {
-    const page = index + 1;
-    const end = start + Buffer.byteLength(chunk, "utf8");
-    const range = `bytes ${start + 1}-${end} of ${totalBytes}`;
+  const spans: Array<{ start: number; end: number }> = [];
+  for (let start = 0; start < buffer.length; ) {
+    let end = Math.min(start + chunkBudget, buffer.length);
+    if (end < buffer.length) {
+      while (end > start && (buffer[end]! & 0xc0) === 0x80) end -= 1;
+    }
+    spans.push({ start, end });
     start = end;
+  }
+  const totalPages = spans.length;
+  return spans.map(({ start, end }, index) => {
+    const page = index + 1;
+    const chunk = buffer.subarray(start, end).toString("utf8");
+    const range = `bytes ${start + 1}-${end} of ${buffer.length}`;
     return page === totalPages
       ? `${chunk}\n\n[Pi tool result ${range}, page ${page}/${totalPages} (end of result). This continues the same tool result.]`
       : `${chunk}\n\n[Pi tool result ${range}, page ${page}/${totalPages}. Call ${READ_RESULT_TOOL_NAME} with {"handle":"${handle}","page":${page + 1}} to read the next page; it continues the same tool result.]`;
   });
-}
-
-/** Consume at most `maxBytes` UTF-8 bytes without splitting a character. */
-function takeUtf8Prefix(text: string, maxBytes: number): { chunk: string; rest: string } {
-  const buffer = Buffer.from(text, "utf8");
-  if (buffer.length <= maxBytes) return { chunk: text, rest: "" };
-  let end = maxBytes;
-  while (end > 0 && (buffer[end]! & 0xc0) === 0x80) end -= 1;
-  return {
-    chunk: buffer.subarray(0, end).toString("utf8"),
-    rest: buffer.subarray(end).toString("utf8"),
-  };
 }
 /** What the bridge can actually advertise, as agy would see it. */
 export interface McpBridgeHealth {

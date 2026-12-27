@@ -145,7 +145,7 @@ Environment variables:
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `PI_AGY_COMMAND` | `agy` | Runs a specific `agy` program, such as a pinned copy. `AGY_BINARY` also works |
+| `PI_AGY_COMMAND` | `agy` | Runs a specific `agy` program, such as a pinned copy |
 | `PI_AGY_BACKEND_RETRIES` | `3` | In chat, how many failed attempts agy makes before pi-agy stops the turn with a quota error. Server errors get twice as many. `0` turns this off |
 | `AGY_CLI_DISABLE_AUTO_UPDATE` | `true` | Stops agy updating itself while pi-agy is using it. Set by pi-agy unless you set it |
 | `AGY_CLI_AUTO_COMPACT_OVERRIDE` | `99%` | In chat, delays agy's own conversation compaction so Pi's runs first. Set by pi-agy unless you set it |

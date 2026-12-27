@@ -263,8 +263,7 @@ test("ACP driver ignores old retry lines once the turn has moved on", async () =
     try {
       const run = driver.turn(profile(await mkdtemp(path.join(root, "work-"))), turn("SILENT_RETRY_429", { timeoutMs: 30_000 }));
       run.catch(() => undefined);
-      const inner = driver as unknown as { logPath?: string };
-      assert.equal(await survivesLateLogCheck(driver, () => inner.logPath, change), true, JSON.stringify(change));
+      assert.equal(await survivesLateLogCheck(driver, change), true, JSON.stringify(change));
     } finally {
       await driver.close();
     }
