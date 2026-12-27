@@ -412,6 +412,11 @@ export class AgyProviderDriver {
     else this.settleError(turn, new Error(message));
   }
 
+  /** True when agy ended the turn while Pi's tools were still running. */
+  get finishedWhileSuspended(): boolean {
+    return this.active?.pendingTerminal !== undefined;
+  }
+
   /**
    * Resume a suspended turn after its parked calls were completed.
    * Re-arms the full turn timeout (round-trips wait on user approvals) and

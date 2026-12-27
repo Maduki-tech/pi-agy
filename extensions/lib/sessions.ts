@@ -54,6 +54,8 @@ export interface TranscriptAnchor {
   provider_lean?: true;
   /** Cumulative native usage of the conversation after that turn. */
   usage_snapshot?: { input: number; output: number; cache_read: number; thinking?: number };
+  /** Indexes of counted messages agy never received; the next delta sends them. */
+  undelivered?: number[];
 }
 
 /** Fingerprints are short opaque tokens; anything else is corruption. */
@@ -85,6 +87,12 @@ export function normalizeTranscriptAnchor(value: unknown): TranscriptAnchor | un
   if (isFingerprint(record.system_prompt_hash)) anchor.system_prompt_hash = record.system_prompt_hash;
   if (isFingerprint(record.bridge_tools_key)) anchor.bridge_tools_key = record.bridge_tools_key;
   if (record.provider_lean === true) anchor.provider_lean = true;
+  if (Array.isArray(record.undelivered)) {
+    const undelivered = record.undelivered.filter(
+      (index): index is number => Number.isSafeInteger(index) && index >= 0 && index < anchor.count,
+    );
+    if (undelivered.length > 0) anchor.undelivered = undelivered;
+  }
   const snapshot = normalizeUsageSnapshot(record.usage_snapshot);
   if (snapshot) {
     anchor.usage_snapshot = {

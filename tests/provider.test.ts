@@ -18,7 +18,7 @@ import {
   peekProviderDriver,
   resetProviderBridges,
 } from "../extensions/lib/provider.js";
-import { BRIDGE_TOKEN_HEADER, DEFAULT_BRIDGE_SESSION_IDLE_MS, DEFAULT_PARK_ESCALATE_MS } from "../extensions/lib/provider-mcp.js";
+import { BRIDGE_TOKEN_HEADER, DEFAULT_BRIDGE_SESSION_IDLE_MS, DEFAULT_PARK_ESCALATE_MS, MAX_BRIDGED_RESULT_CHARS } from "../extensions/lib/provider-mcp.js";
 import { PROVIDER_DRIVER_IDLE_MS } from "../extensions/lib/provider-driver.js";
 import { afterEach, describe, it, mock } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -42,7 +42,7 @@ import {
 import * as os from "node:os";
 import * as path from "node:path";
 import type { Provider } from "@earendil-works/pi-ai";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { convertToLlm, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "@sinclair/typebox";
 import piAgyExtension from "../extensions/index.js";
 import { runAgyDoctor } from "../extensions/lib/doctor.js";
@@ -1557,7 +1557,121 @@ describe("provider active tool catalog", () => {
   });
 });
 
+const steerBlock = (text: string): string =>
+  `\n\n[message added to the conversation while this tool ran; it may be from the user or an extension]:\n${text}`;
+
+/** Park one call per id, then resume with every result (`<id> result`) followed by `steers`. */
+async function deliveriesWithSteers(
+  callIds: string[],
+  steers: ProviderTranscriptMessage[],
+  onResume?: (deliveries: Array<{ callId: string; text: string }>) => Promise<void>,
+): Promise<Array<{ callId: string; text: string }>> {
+  const factory = createRecordingFactory();
+  const delivered: Array<{ callId: string; text: string }> = [];
+  const parks = callIds.map((callId) => ({ callId, toolName: "read", args: {} }));
+  const streamSimple = createAgyStreamSimple(factory, {
+    entries: [...TEST_CATALOG],
+    runner: {
+      run: async () => ({ kind: "parked" as const, park: parks[0], parks }),
+      resume: async (got) => {
+        delivered.push(...got.map(({ callId, text }) => ({ callId, text })));
+        await onResume?.(delivered);
+        return { kind: "done" as const, result: { text: "done", truncated: false, activity: [] } };
+      },
+      cancel: () => {},
+    },
+  });
+  const parkedStart = factory.events.length;
+  streamSimple({ id: "gemini-3-8-flash" }, [userMessage("go")], {});
+  await waitForStreamEnd(factory, parkedStart);
+  const done = factory.events.find((event) => event.type === "done") as unknown as {
+    message: { content: Array<{ type: string; id: string }> };
+  };
+  const calls = done.message.content.filter((block) => block.type === "toolCall");
+  const resumeStart = factory.events.length;
+  streamSimple(
+    { id: "gemini-3-8-flash" },
+    [
+      userMessage("go"),
+      { role: "assistant", content: calls.map(({ id }) => ({ type: "toolCall", id, name: "read", arguments: {} })) },
+      ...calls.map(({ id }, index) => ({
+        role: "toolResult", toolCallId: id, toolName: "read", content: `${callIds[index]} result`, isError: false,
+      })),
+      ...steers,
+    ],
+    {},
+  );
+  await waitForStreamEnd(factory, resumeStart);
+  assert.deepEqual(factory.events.filter((event) => event.type === "error"), []);
+  return delivered;
+}
+
 describe("provider tool round-trip", () => {
+  it("delivers steers after a parked tool result once, in transcript order", async () => {
+    await withIsolatedAgentDir(async () => {
+      assert.deepEqual(await deliveriesWithSteers(["p1"], [userMessage("use tabs"), userMessage("  "), userMessage("skip docs")]), [
+        { callId: "p1", text: `p1 result${steerBlock("use tabs")}${steerBlock("skip docs")}` },
+      ]);
+    });
+  });
+
+  it("does not attribute extension messages or shell output to the user", async () => {
+    await withIsolatedAgentDir(async () => {
+      const [delivery] = await deliveriesWithSteers(["p1"], convertToLlm([
+        { role: "custom", customType: "note", content: "from another agent", display: true, timestamp: 1 },
+        { role: "bashExecution", command: "ls", output: "listing", exitCode: 0, cancelled: false, truncated: false, timestamp: 2 },
+      ]) as ProviderTranscriptMessage[]);
+      assert.ok(delivery.text.startsWith(`p1 result${steerBlock("from another agent")}`));
+      assert.match(delivery.text, /listing/);
+      assert.doesNotMatch(delivery.text, /user instruction|user message/);
+    });
+  });
+
+  it("shortens the tool result, not the steer, at the relay cap", async () => {
+    await withIsolatedAgentDir(async () => {
+      const steer = `HEAD ${"s".repeat(40_000)} TAIL`;
+      const [delivery] = await deliveriesWithSteers(["r".repeat(70_000)], [userMessage(steer)]);
+      assert.equal(delivery.text.length, MAX_BRIDGED_RESULT_CHARS);
+      assert.ok(delivery.text.endsWith(steerBlock(steer)));
+      assert.match(delivery.text, /Output truncated/);
+      const [huge] = await deliveriesWithSteers(["p1"], [userMessage("s".repeat(100_000))]);
+      assert.ok(huge.text.length <= MAX_BRIDGED_RESULT_CHARS);
+      assert.ok(huge.text.startsWith(`p1 result${steerBlock("sss")}`), "the label must survive");
+    });
+  });
+
+  it("puts a steer on the last of several parked deliveries only", async () => {
+    await withIsolatedAgentDir(async () => {
+      assert.deepEqual(await deliveriesWithSteers(["p1", "p2"], [userMessage("use tabs")]), [
+        { callId: "p1", text: "p1 result" },
+        { callId: "p2", text: `p2 result${steerBlock("use tabs")}` },
+      ]);
+    });
+  });
+
+  it("stages steer images, notes unusable ones, and cleans up after the resumed turn", async () => {
+    await withIsolatedAgentDir(async () => {
+      let staged = "";
+      const [delivery] = await deliveriesWithSteers(
+        ["p1"],
+        [{
+          role: "user",
+          content: [
+            { type: "text", text: "match this" },
+            { type: "image", data: "aGk=", mimeType: "image/png" },
+            { type: "image", data: "not base64", mimeType: "image/png" },
+          ],
+        }],
+        async ([got]) => {
+          staged = /attached image saved at (\S+\.png)/.exec(got.text)?.[1] ?? "";
+          assert.equal(await readFile(staged, "utf8"), "hi");
+        },
+      );
+      assert.match(delivery.text, /^p1 result\n\n\[message added to the conversation[^\n]*\nmatch this\n\[attached image saved at [^\n]*\n\[image omitted: [^\n]*$/);
+      await waitForImageCleanup(staged);
+    });
+  });
+
   it("emits a shadow toolUse on park and resumes on toolResult", async () => {
     await withIsolatedAgentDir(async () => {
     const config = path.join(process.env.PI_CODING_AGENT_DIR!, "agy-config.json");
@@ -1635,7 +1749,7 @@ describe("provider tool round-trip", () => {
     assert.doesNotMatch(resumedTextEnd.content, /pre-tool commentary|resumed draft/);
     // Deliveries carry the bridge park id (what agy waits on), matched via
     // the shadow toolCall id (what Pi's transcript carries).
-    assert.deepEqual(deliveries, [{ callId: "park-1", text: "file says hi", isError: false }]);
+    assert.deepEqual(deliveries, [{ callId: "park-1", text: `file says hi${steerBlock("thanks")}`, isError: false }]);
     const dones = factory.events.filter((event) => event.type === "done") as unknown as Array<{
       reason: string;
       message?: { content: Array<{ type: string; text?: string }> };
@@ -3185,6 +3299,122 @@ it("keeps ordinary escalation polling available until the owning operation ends"
       if (done.kind === "done") assert.equal(done.result.text, "after polling");
     });
   } finally { timerStub.mock.restore(); }
+});
+
+/** Shrink only the bridge's escalation deadline. */
+function escalateQuickly() {
+  return mock.method(globalThis, "setTimeout", ((callback: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) =>
+    nativeSetTimeout(callback, ms === DEFAULT_PARK_ESCALATE_MS ? 5 : ms, ...args)) as typeof setTimeout);
+}
+
+type DoneMessage = ProviderTranscriptMessage & { content: Array<{ type: string; id: string; name: string }> };
+const doneMessages = (factory: ReturnType<typeof createRecordingFactory>): DoneMessage[] =>
+  factory.events.filter((event) => event.type === "done").map((event) => event.message as DoneMessage);
+const resultFor = (message: DoneMessage, content: string): ProviderTranscriptMessage => {
+  const call = message.content.find((block) => block.type === "toolCall")!;
+  return { role: "toolResult", toolCallId: call.id, toolName: call.name, content, isError: false };
+};
+
+describe("steers agy finished without", () => {
+  const model = { id: "gemini-3-8-flash" };
+  const first: ProviderTranscriptMessage = { role: "user", content: [
+    { type: "text", text: "look" }, { type: "image", mimeType: "image/png", data: "aGVsbG8=" },
+  ] };
+  const terminal = '{"event":"result","result":{"status":"SUCCESS","response":"final","conversation_id":"conv-1"}}\n';
+
+  for (const mode of ["polled", "ended after delivery", "ended before delivery", "ended before escalation"] as const) {
+    it(`replays the steer exactly when it was missed: ${mode}`, { timeout: 9000 }, async () => {
+      const timerStub = mode === "ended before escalation" ? undefined : escalateQuickly();
+      try {
+        await withProviderLifecycleProbe(async ({ dir, child, client, factory, parks, stream }) => {
+          let stdin = "";
+          (child as unknown as { stdin: PassThrough }).stdin.on("data", (chunk: Buffer) => { stdin += chunk; });
+          const call = callProbeTool(client);
+          await waitForStreamEnd(factory, 0);
+          if (timerStub) assert.match(JSON.stringify(await call), /STILL RUNNING/);
+          const endsFirst = mode.startsWith("ended before");
+          if (endsFirst) {
+            child.stdout.write(terminal);
+            for (let n = 0; n < 200 && !getProviderDriver(dir).finishedWhileSuspended; n++) {
+              await new Promise((resolve) => nativeSetTimeout(resolve, 5));
+            }
+            assert.equal(getProviderDriver(dir).finishedWhileSuspended, true);
+          }
+          const parked = doneMessages(factory)[0];
+          const transcript = [first, parked, resultFor(parked, "slow output"), userMessage("STEER")];
+          let start = factory.events.length;
+          stream(model, transcript, {});
+          if (mode === "polled") {
+            const poll = await client.callTool({ name: "bridge_poll_result", arguments: { callId: parks[0].callId } });
+            assert.match(JSON.stringify(poll), /STEER/);
+          }
+          if (mode === "ended after delivery") {
+            for (let n = 0; n < 200 && getProviderStatus(dir).suspended.length; n++) {
+              await new Promise((resolve) => nativeSetTimeout(resolve, 5));
+            }
+            await new Promise((resolve) => nativeSetTimeout(resolve, 50));
+          }
+          if (!endsFirst) child.stdout.write(terminal);
+          await waitForStreamEnd(factory, start);
+
+          for (const [next, expected] of [["NEXT", mode === "polled" ? 0 : 1], ["AFTER", 0]] as const) {
+            transcript.push(doneMessages(factory).at(-1)!, userMessage(next));
+            stdin = "";
+            start = factory.events.length;
+            stream(model, transcript, {});
+            for (let n = 0; n < 200 && !stdin.includes(next); n++) await new Promise((resolve) => nativeSetTimeout(resolve, 5));
+            assert.ok(stdin.includes(next));
+            assert.equal(stdin.split("STEER").length - 1, expected, `steers sent with ${next}`);
+            assert.ok(!stdin.includes("look"), "must stay a delta prompt");
+            child.stdout.write(terminal);
+            await waitForStreamEnd(factory, start);
+          }
+        });
+      } finally { timerStub?.mock.restore(); }
+    });
+  }
+
+  it("remembers a missed steer across a later tool call in the same turn", { timeout: 9000 }, async () => {
+    const timerStub = escalateQuickly();
+    try {
+      await withProviderLifecycleProbe(async ({ child, client, factory, parks, stream }) => {
+        let stdin = "";
+        (child as unknown as { stdin: PassThrough }).stdin.on("data", (chunk: Buffer) => { stdin += chunk; });
+        await waitForParkedCall();
+        const one = doneMessages(factory)[0];
+        const transcript = [first, one, resultFor(one, "r1"), userMessage("STEER-1")];
+        let start = factory.events.length;
+        stream(model, transcript, {});
+        await waitForParkedCall(start);
+        const two = doneMessages(factory)[1];
+        transcript.push(two, resultFor(two, "r2"), userMessage("STEER-2"));
+        start = factory.events.length;
+        stream(model, transcript, {});
+        const poll = await client.callTool({ name: "bridge_poll_result", arguments: { callId: parks[1].callId } });
+        assert.match(JSON.stringify(poll), /STEER-2/);
+        child.stdout.write(terminal);
+        await waitForStreamEnd(factory, start);
+        transcript.push(doneMessages(factory)[2], userMessage("NEXT"));
+        start = factory.events.length;
+        stream(model, transcript, {});
+        for (let n = 0; n < 200 && !stdin.includes("NEXT"); n++) await new Promise((resolve) => nativeSetTimeout(resolve, 5));
+        assert.match(stdin, /STEER-1/);
+        assert.doesNotMatch(stdin, /STEER-2/);
+        child.stdout.write(terminal);
+        await waitForStreamEnd(factory, start);
+
+        async function waitForParkedCall(from = 0): Promise<void> {
+          // The resumed phase must be live before agy can park another call.
+          for (let n = 0; n < 200 && parks.length < (from ? 2 : 1); n++) {
+            const reply = JSON.stringify(await callProbeTool(client));
+            if (/STILL RUNNING/.test(reply)) break;
+            await new Promise((resolve) => nativeSetTimeout(resolve, 5));
+          }
+          await waitForStreamEnd(factory, from);
+        }
+      });
+    } finally { timerStub.mock.restore(); }
+  });
 });
 
 it("batches concurrent loopback MCP tool calls into a single Pi toolUse turn", { timeout: 7000 }, async () => {

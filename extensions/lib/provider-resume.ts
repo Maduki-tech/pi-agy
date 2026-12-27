@@ -53,6 +53,8 @@ export interface ConversationSyncState {
   syncedAssistantFingerprint: string;
   /** Cumulative usage the conversation had reached, for a cold resume. */
   usageSnapshot?: ValidatedAgyUsage;
+  /** Indexes of synced messages agy never received; the next delta sends them. */
+  undelivered?: number[];
 }
 
 /**
@@ -75,13 +77,14 @@ function syncFromAnchor(
     syncedInputFingerprint: anchor.fingerprint,
     syncedAssistantFingerprint: anchor.assistant_fingerprint,
     ...(anchor.usage_snapshot ? { usageSnapshot: snapshotFromAnchor(anchor.usage_snapshot) } : {}),
+    ...(anchor.undelivered ? { undelivered: anchor.undelivered } : {}),
   };
 }
 
 /** The anchor filed for the messages a turn consumed. */
 export function anchorForTurn(
   consumed: Pick<TranscriptAnchor, "count" | "fingerprint">,
-  turn: { assistantFingerprint: string; systemPromptHash: string; bridgeToolsKey: string; lean: boolean; usageSnapshot?: ValidatedAgyUsage },
+  turn: { assistantFingerprint: string; systemPromptHash: string; bridgeToolsKey: string; lean: boolean; usageSnapshot?: ValidatedAgyUsage; undelivered?: number[] },
 ): TranscriptAnchor {
   return {
     ...consumed,
@@ -90,6 +93,7 @@ export function anchorForTurn(
     bridge_tools_key: turn.bridgeToolsKey,
     ...(turn.lean ? { provider_lean: true } : {}),
     ...(turn.usageSnapshot ? { usage_snapshot: anchorUsageSnapshot(turn.usageSnapshot) } : {}),
+    ...(turn.undelivered?.length ? { undelivered: turn.undelivered } : {}),
   };
 }
 
@@ -160,7 +164,10 @@ export function planProviderResume(input: {
   else if (conversational.length <= sync.syncedInputCount) prompt = full("no new messages");
   else if (anchorMessage?.role !== "assistant") prompt = full("assistant anchor missing");
   else if (anchorDiverged) prompt = full("assistant anchor changed");
-  else prompt = { kind: "delta", messages: conversational.slice(sync.syncedInputCount + 1) };
+  else {
+    const missed = (sync.undelivered ?? []).map((index) => conversational[index]);
+    prompt = { kind: "delta", messages: [...missed, ...conversational.slice(sync.syncedInputCount + 1)] };
+  }
 
   // Replaying history into a diverged conversation would preserve abandoned
   // messages and duplicate the rest. Prompt or catalog changes alone are not divergence.

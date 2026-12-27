@@ -11,6 +11,7 @@ log({ event: "start", args: process.argv.slice(2) });
 
 let nextServerId = 500;
 const pendingServer = new Map();
+let mcpServer;
 const configOptions = [
   {
     id: "model",
@@ -65,6 +66,17 @@ const sessionPayload = (sessionId) => ({
 async function answerPrompt(id, params) {
   const sessionId = params.sessionId;
   const text = (params.prompt ?? []).map((block) => block.text ?? "").join("");
+  if (text.includes("CALL_TOOL")) {
+    // Call one bridged Pi tool, then end the turn without polling.
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { StreamableHTTPClientTransport } = await import("@modelcontextprotocol/sdk/client/streamableHttp.js");
+    const client = new Client({ name: "fake-acp", version: "1" }, { capabilities: {} });
+    await client.connect(new StreamableHTTPClientTransport(new URL(mcpServer.url), {
+      requestInit: { headers: Object.fromEntries(mcpServer.headers.map(({ name, value }) => [name, value])) },
+    }));
+    log({ event: "tool_result", result: await client.callTool({ name: "read", arguments: {} }) });
+    await client.close();
+  }
   if (text.includes("PERMISSION_DENY")) {
     sendUpdate(sessionId, { sessionUpdate: "tool_call", toolCallId: "t1", name: "run_command", title: "printf x", status: "in_progress" });
     const outcome = await askServer("session/request_permission", {
@@ -129,6 +141,7 @@ input.on("line", (line) => {
     return;
   }
   if (method === "session/new") {
+    mcpServer = params.mcpServers?.[0];
     sendResult(id, sessionPayload("fake-new-session"));
     return;
   }

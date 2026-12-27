@@ -37,6 +37,20 @@ it("restores a cold delta and usage baseline without sending system frames or th
   assert.equal(plan.conversationRestarted, false);
 });
 
+it("sends messages the conversation never received ahead of the new ones", () => {
+  const steer: ProviderTranscriptMessage = { role: "user", content: "steer" };
+  const consumed = [system, user, steer];
+  const plan = planProviderResume({
+    ...cold,
+    messages: [...consumed, assistant, next],
+    stored: { ...stored, last_transcript_anchor: anchorForTurn(transcriptAnchor(consumed), {
+      assistantFingerprint: transcriptFingerprint([assistant]),
+      systemPromptHash: "system-hash", bridgeToolsKey: "tool-hash", lean: false, undelivered: [1],
+    }) },
+  });
+  assert.deepEqual(plan.prompt, { kind: "delta", messages: [steer, next] });
+});
+
 it("does not claim another transcript or resume a transcript without an assistant", () => {
   const foreign = planProviderResume({ ...cold, messages: [next, assistant, user] });
   assert.equal(foreign.resumeConversationId, undefined);
