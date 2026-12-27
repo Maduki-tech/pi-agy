@@ -1557,7 +1557,96 @@ describe("provider active tool catalog", () => {
   });
 });
 
+const steerBlock = (text: string): string =>
+  `\n\n[user message received while this tool ran — follow it as a new user instruction]:\n${text}`;
+
+/** Park one call per id, then resume with every result (`<id> result`) followed by `steers`. */
+async function deliveriesWithSteers(
+  callIds: string[],
+  steers: ProviderTranscriptMessage[],
+  onResume?: (deliveries: Array<{ callId: string; text: string }>) => Promise<void>,
+): Promise<Array<{ callId: string; text: string }>> {
+  const factory = createRecordingFactory();
+  const delivered: Array<{ callId: string; text: string }> = [];
+  const parks = callIds.map((callId) => ({ callId, toolName: "read", args: {} }));
+  const streamSimple = createAgyStreamSimple(factory, {
+    entries: [...TEST_CATALOG],
+    runner: {
+      run: async () => ({ kind: "parked" as const, park: parks[0], parks }),
+      resume: async (got) => {
+        delivered.push(...got.map(({ callId, text }) => ({ callId, text })));
+        await onResume?.(delivered);
+        return { kind: "done" as const, result: { text: "done", truncated: false, activity: [] } };
+      },
+      cancel: () => {},
+    },
+  });
+  const parkedStart = factory.events.length;
+  streamSimple({ id: "gemini-3-8-flash" }, [userMessage("go")], {});
+  await waitForStreamEnd(factory, parkedStart);
+  const done = factory.events.find((event) => event.type === "done") as unknown as {
+    message: { content: Array<{ type: string; id: string }> };
+  };
+  const calls = done.message.content.filter((block) => block.type === "toolCall");
+  const resumeStart = factory.events.length;
+  streamSimple(
+    { id: "gemini-3-8-flash" },
+    [
+      userMessage("go"),
+      { role: "assistant", content: calls.map(({ id }) => ({ type: "toolCall", id, name: "read", arguments: {} })) },
+      ...calls.map(({ id }, index) => ({
+        role: "toolResult", toolCallId: id, toolName: "read", content: `${callIds[index]} result`, isError: false,
+      })),
+      ...steers,
+    ],
+    {},
+  );
+  await waitForStreamEnd(factory, resumeStart);
+  assert.deepEqual(factory.events.filter((event) => event.type === "error"), []);
+  return delivered;
+}
+
 describe("provider tool round-trip", () => {
+  it("delivers steers after a parked tool result once, in transcript order", async () => {
+    await withIsolatedAgentDir(async () => {
+      assert.deepEqual(await deliveriesWithSteers(["p1"], [userMessage("use tabs"), userMessage("  "), userMessage("skip docs")]), [
+        { callId: "p1", text: `p1 result${steerBlock("use tabs")}${steerBlock("skip docs")}` },
+      ]);
+    });
+  });
+
+  it("puts a steer on the last of several parked deliveries only", async () => {
+    await withIsolatedAgentDir(async () => {
+      assert.deepEqual(await deliveriesWithSteers(["p1", "p2"], [userMessage("use tabs")]), [
+        { callId: "p1", text: "p1 result" },
+        { callId: "p2", text: `p2 result${steerBlock("use tabs")}` },
+      ]);
+    });
+  });
+
+  it("stages steer images, notes unusable ones, and cleans up after the resumed turn", async () => {
+    await withIsolatedAgentDir(async () => {
+      let staged = "";
+      const [delivery] = await deliveriesWithSteers(
+        ["p1"],
+        [{
+          role: "user",
+          content: [
+            { type: "text", text: "match this" },
+            { type: "image", data: "aGk=", mimeType: "image/png" },
+            { type: "image", data: "not base64", mimeType: "image/png" },
+          ],
+        }],
+        async ([got]) => {
+          staged = /attached image saved at (\S+\.png)/.exec(got.text)?.[1] ?? "";
+          assert.equal(await readFile(staged, "utf8"), "hi");
+        },
+      );
+      assert.match(delivery.text, /^p1 result\n\n\[user message received[^\n]*\nmatch this\n\[attached image saved at [^\n]*\n\[image omitted: [^\n]*$/);
+      await waitForImageCleanup(staged);
+    });
+  });
+
   it("emits a shadow toolUse on park and resumes on toolResult", async () => {
     await withIsolatedAgentDir(async () => {
     const config = path.join(process.env.PI_CODING_AGENT_DIR!, "agy-config.json");
@@ -1635,7 +1724,7 @@ describe("provider tool round-trip", () => {
     assert.doesNotMatch(resumedTextEnd.content, /pre-tool commentary|resumed draft/);
     // Deliveries carry the bridge park id (what agy waits on), matched via
     // the shadow toolCall id (what Pi's transcript carries).
-    assert.deepEqual(deliveries, [{ callId: "park-1", text: "file says hi", isError: false }]);
+    assert.deepEqual(deliveries, [{ callId: "park-1", text: `file says hi${steerBlock("thanks")}`, isError: false }]);
     const dones = factory.events.filter((event) => event.type === "done") as unknown as Array<{
       reason: string;
       message?: { content: Array<{ type: string; text?: string }> };

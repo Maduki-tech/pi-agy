@@ -972,17 +972,21 @@ function transcriptHasToolCall(messages: ProviderTranscriptMessage[], toolCallId
   });
 }
 
+/** Non-empty user messages after our shadow toolCall, in transcript order. */
+function userMessagesAfterToolCall(
+  messages: ProviderTranscriptMessage[],
+  toolCallId: string,
+): ProviderTranscriptMessage[] {
+  const callIndex = messages.findIndex((message) => transcriptHasToolCall([message], toolCallId));
+  if (callIndex === -1) return [];
+  return messages
+    .slice(callIndex + 1)
+    .filter((message) => message.role === "user" && textOfContent(message.content).trim());
+}
+
 /** Is there a non-empty user message after our shadow toolCall? */
 function hasUserMessageAfterToolCall(messages: ProviderTranscriptMessage[], toolCallId: string): boolean {
-  let seenCall = false;
-  for (const message of messages) {
-    if (!seenCall) {
-      if (transcriptHasToolCall([message], toolCallId)) seenCall = true;
-      continue;
-    }
-    if (message.role === "user" && textOfContent(message.content).trim()) return true;
-  }
-  return false;
+  return userMessagesAfterToolCall(messages, toolCallId).length > 0;
 }
 
 interface SuspendedToolCall {
@@ -1268,6 +1272,21 @@ export function createAgyStreamSimple(
                 isError: body.isError,
               });
             }
+          }
+          // Pi injects a steer right after the tool results. The transcript
+          // anchor counts it as consumed when this turn ends, so this delivery
+          // is its only way to agy. Parallel calls share one assistant message:
+          // any of them locates the steers.
+          const steers = userMessagesAfterToolCall(messages, prior.calls[0].toolCallId);
+          const steerImages = await stageImages(collectImageBlocks(steers), dir);
+          resumeCleanups.push(steerImages.cleanup);
+          for (const steer of steers) {
+            const text = textOfContent(steer.content, (block) => {
+              const file = steerImages.paths.get(block);
+              return file && `[attached image saved at ${file} — open it with your file tools to view it]`;
+            }).trim();
+            deliveries[deliveries.length - 1].text +=
+              `\n\n[user message received while this tool ran — follow it as a new user instruction]:\n${text}`;
           }
           try {
             startActivity(lean, executedRawModelId);
