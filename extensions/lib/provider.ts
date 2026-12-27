@@ -1006,7 +1006,7 @@ function transcriptHasToolCall(messages: ProviderTranscriptMessage[], toolCallId
   });
 }
 
-/** Non-empty user messages after our shadow toolCall, in transcript order. */
+/** Non-empty user messages (text or images) after our shadow toolCall, in transcript order. */
 function userMessagesAfterToolCall(
   messages: ProviderTranscriptMessage[],
   toolCallId: string,
@@ -1015,7 +1015,11 @@ function userMessagesAfterToolCall(
   if (callIndex === -1) return [];
   return messages
     .slice(callIndex + 1)
-    .filter((message) => message.role === "user" && textOfContent(message.content).trim());
+    .filter(
+      (message) =>
+        message.role === "user" &&
+        (Boolean(textOfContent(message.content).trim()) || collectImageBlocks([message]).length > 0),
+    );
 }
 
 /** Is there a non-empty user message after our shadow toolCall? */

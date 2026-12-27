@@ -32,15 +32,10 @@ describe("agy child environment", () => {
 });
 
 describe("agy executable resolution", () => {
-  it("uses PATH by default and honors explicit binary overrides", () => {
+  it("uses PATH by default and honors PI_AGY_COMMAND", () => {
     assert.equal(agyCommand({}), "agy");
     assert.equal(agyCommand({ PATH: "/bin" }), "agy");
-    assert.equal(agyCommand({ AGY_BINARY: "/opt/agy-copy/agy" }), "/opt/agy-copy/agy");
-    assert.equal(
-      agyCommand({ AGY_BINARY: "/from/agy-binary", PI_AGY_COMMAND: "/from/pi-setting" }),
-      "/from/pi-setting",
-    );
-    assert.equal(agyCommand({ AGY_BINARY: "   " }), "agy");
-    assert.equal(agyCommand({ PI_AGY_COMMAND: "", AGY_BINARY: "/opt/agy" }), "/opt/agy");
+    assert.equal(agyCommand({ PI_AGY_COMMAND: "/opt/agy-copy/agy" }), "/opt/agy-copy/agy");
+    assert.equal(agyCommand({ PI_AGY_COMMAND: "   " }), "agy");
   });
 });

@@ -726,9 +726,9 @@ describe("shared executor", () => {
     await withFakeAgy(raw, async (bin) => {
       resetPreflightCache();
       const previousPath = process.env.PATH;
-      const previousBinary = process.env.AGY_BINARY;
+      const previousCommand = process.env.PI_AGY_COMMAND;
       try {
-        process.env.AGY_BINARY = path.join(bin, "agy");
+        process.env.PI_AGY_COMMAND = path.join(bin, "agy");
         process.env.PATH = "/usr/bin:/bin";
         const result = await executeAgyTask(
           {
@@ -745,8 +745,8 @@ describe("shared executor", () => {
         assert.equal(result.text, "override works");
       } finally {
         process.env.PATH = previousPath;
-        if (previousBinary === undefined) delete process.env.AGY_BINARY;
-        else process.env.AGY_BINARY = previousBinary;
+        if (previousCommand === undefined) delete process.env.PI_AGY_COMMAND;
+        else process.env.PI_AGY_COMMAND = previousCommand;
       }
     });
   });

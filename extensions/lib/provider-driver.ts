@@ -22,21 +22,13 @@
  */
 
 import { StringDecoder } from "node:string_decoder";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 
 import type { ChildProcess } from "node:child_process";
 import { attachAgentStdio, type AgentStdio } from "@juanbenjumea/pi-agent-runtime";
 
 import { getSpawn, killProcessTree } from "./spawn.js";
 import { agyChildEnv, agyCommand } from "./agy-env.js";
-import {
-  classifyFailedAttempt,
-  parseFailedAttemptLine,
-  resolveBackendRetries,
-} from "./backend-retries.js";
+import { BackendLogWatcher } from "./backend-retries.js";
 import { collectAgyWarnings } from "./stderr.js";
 import { AGY_AUTH_PROGRESS, AGY_AUTH_RECOVERY, isAgyAuthFailure } from "./auth.js";
 import {
@@ -217,8 +209,6 @@ interface ActiveTurn {
   timer?: NodeJS.Timeout;
   /** Re-armed on every stream line: fires only on silence. */
   inactivityTimer?: NodeJS.Timeout;
-  /** Watches agy's log for silently retried backend requests while no output has arrived. */
-  backendTimer?: NodeJS.Timeout;
   suspendedTimer?: NodeJS.Timeout;
   onAbort?: () => void;
   writeError?: string;
@@ -229,7 +219,7 @@ function profileKey(profile: ProviderDriverProfile): string {
 }
 
 export class AgyProviderDriver {
-  private worker?: { child: ChildProcess; stdio: AgentStdio; logDir?: string; logPath?: string };
+  private worker?: { child: ChildProcess; stdio: AgentStdio };
   private generation = 0;
   private profile?: ProviderDriverProfile;
   private boundConversationId?: string;
@@ -247,11 +237,7 @@ export class AgyProviderDriver {
   private readonly idleMs: number;
   private readonly parkBatchMs: number;
   private readonly inactivityMs: number;
-  private readonly backendWatchMs: number;
-  private readonly backendRetries: number;
-  /** Byte/character progress through the current child's `--log-file`. */
-  private logOffset = 0;
-  private logPartial = "";
+  private readonly backendWatch: BackendLogWatcher;
   private lineBuffer = "";
   /** A discarded oversized record is still arriving: skip to the next newline. */
   private discardingRecord = false;
@@ -280,77 +266,29 @@ export class AgyProviderDriver {
     this.idleMs = options?.idleMs ?? PROVIDER_DRIVER_IDLE_MS;
     this.parkBatchMs = options?.parkBatchMs ?? PROVIDER_PARK_BATCH_MS;
     this.inactivityMs = options?.inactivityMs ?? PROVIDER_TURN_INACTIVITY_MS;
-    this.backendWatchMs = Math.max(1, options?.backendWatchMs ?? 2_000);
-    this.backendRetries = resolveBackendRetries(options?.backendRetries);
+    this.backendWatch = new BackendLogWatcher({
+      watchMs: options?.backendWatchMs,
+      retries: options?.backendRetries,
+    });
   }
 
-  private clearBackendWatch(turn: ActiveTurn): void {
-    if (turn.backendTimer) {
-      clearInterval(turn.backendTimer);
-      turn.backendTimer = undefined;
-    }
-  }
-
-  /**
-   * Poll agy's log while the current phase waits for model output. Any
-   * answer text cancels the check: only a silent request that keeps failing
-   * is a backend failure; once output flows, ordinary timeouts apply.
-   */
   private armBackendWatch(turn: ActiveTurn): void {
-    this.clearBackendWatch(turn);
-    if (this.closed || this.backendRetries <= 0) return;
-    // Start from the log's current end: retry lines written by an earlier
-    // turn must never fail a fresh, healthy request.
-    this.logPartial = "";
-    try {
-      this.logOffset = this.worker?.logPath ? statSync(this.worker.logPath).size : 0;
-    } catch {
-      this.logOffset = 0;
-    }
-    turn.backendTimer = setInterval(() => {
-      if (this.active !== turn || turn.settled || turn.suspended) {
-        this.clearBackendWatch(turn);
-        return;
-      }
-      if (turn.text.trim()) {
-        this.clearBackendWatch(turn);
-        return;
-      }
-      void this.checkBackendLog(turn);
-    }, this.backendWatchMs);
-    (turn.backendTimer as unknown as { unref?: () => void }).unref?.();
-  }
-
-  /** Any answer, tool call or phase end means agy's request got through. */
-  private isAwaitingBackend(turn: ActiveTurn): boolean {
-    return this.active === turn && !turn.settled && !turn.suspended && !turn.text.trim() && turn.pendingParks.length === 0;
-  }
-
-  private async checkBackendLog(turn: ActiveTurn): Promise<void> {
-    const worker = this.worker;
-    if (!worker?.logPath || !this.isAwaitingBackend(turn)) return;
-    let content: Buffer;
-    try {
-      content = await readFile(worker.logPath);
-    } catch {
-      return;
-    }
-    // The turn can move on while the log is being read.
-    if (this.worker !== worker || !this.isAwaitingBackend(turn)) return;
-    if (content.length <= this.logOffset) return;
-    const chunk = this.logPartial + content.subarray(this.logOffset).toString("utf8");
-    this.logOffset = content.length;
-    const lines = chunk.split("\n");
-    this.logPartial = lines.pop() ?? "";
-    for (const line of lines) {
-      const failed = parseFailedAttemptLine(line);
-      if (!failed) continue;
-      const verdict = classifyFailedAttempt(failed, this.backendRetries);
-      if (!verdict) continue;
-      this.log(`backend-retry:${verdict.kind}:${failed.status}:${failed.attempt}`);
-      this.interruptTurn(turn, "timedOut", verdict.message);
-      return;
-    }
+    if (this.closed) return;
+    const textStart = turn.text.length;
+    this.backendWatch.arm(
+      () =>
+        this.active === turn &&
+        !turn.settled &&
+        !turn.suspended &&
+        !turn.text.slice(textStart).trim() &&
+        turn.pendingParks.length === 0,
+      (failure) => {
+        if (turn.settled || this.active !== turn) return;
+        this.log(`backend-retry:${failure.kind}:${failure.status}:${failure.attempt}`);
+        this.killChild();
+        this.settleError(turn, new Error(failure.message));
+      },
+    );
   }
 
   private clearInactivityTimer(turn: ActiveTurn): void {
@@ -447,7 +385,7 @@ export class AgyProviderDriver {
     turn.suspended = true;
     // Pi owns the turn now; agy waiting on a parked tool is not silence.
     this.clearInactivityTimer(turn);
-    this.clearBackendWatch(turn);
+    this.backendWatch.disarm();
     // Keep this deadline through terminal-awaiting-consumption too: a lost
     // Pi continuation must not hold the child, parks, images or driver forever.
     turn.suspendedTimer = setTimeout(() => {
@@ -493,7 +431,7 @@ export class AgyProviderDriver {
       this.active = undefined;
       this.clearSuspendedTimer(turn);
       this.clearInactivityTimer(turn);
-      this.clearBackendWatch(turn);
+      this.backendWatch.disarm();
       this.armIdleTimer();
     } else {
       this.settleError(turn, error);
@@ -666,24 +604,7 @@ export class AgyProviderDriver {
     // process group after its leader exits while tools are still running.
     if (worker) {
       killProcessTree(worker.child);
-      this.cleanupLogDir(worker.logDir);
-    }
-  }
-
-  private cleanupLogDir(dir: string | undefined): void {
-    if (!dir) return;
-    try {
-      rmSync(dir, { recursive: true, force: true });
-    } catch {
-      // On Windows the dying child may still hold its log open; retry once.
-      const timer = setTimeout(() => {
-        try {
-          rmSync(dir, { recursive: true, force: true });
-        } catch {
-          // Best effort: a leftover private temp dir must never break teardown.
-        }
-      }, 500);
-      (timer as unknown as { unref?: () => void }).unref?.();
+      this.backendWatch.cleanup();
     }
   }
 
@@ -708,20 +629,8 @@ export class AgyProviderDriver {
     args.push("--disable-slash-commands");
     // Same flags as the former per-turn spawn, minus `-p`: turns arrive on stdin.
     args.push("--input-format", "stream-json", "--output-format", "stream-json");
-    let logDir: string | undefined;
-    let logPath: string | undefined;
-    if (this.backendRetries > 0) {
-      try {
-        logDir = mkdtempSync(path.join(os.tmpdir(), "pi-agy-driver-log-"));
-        logPath = path.join(logDir, "agy.log");
-        args.push("--log-file", logPath);
-      } catch {
-        logDir = undefined;
-        logPath = undefined;
-      }
-    }
-    this.logOffset = 0;
-    this.logPartial = "";
+    const logPath = this.backendWatch.createLogFile("pi-agy-driver-log-");
+    if (logPath) args.push("--log-file", logPath);
 
     const generation = this.generation;
     const child = spawn(agyCommand(), args, {
@@ -780,10 +689,10 @@ export class AgyProviderDriver {
         }
       },
     });
-    this.worker = { child, stdio, ...(logDir ? { logDir } : {}), ...(logPath ? { logPath } : {}) };
+    this.worker = { child, stdio };
     child.on("error", (error: Error) => {
       if (generation !== this.generation) return;
-      this.cleanupLogDir(logDir);
+      this.backendWatch.cleanup();
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         this.failActive(
           "Antigravity CLI is not installed. Install agy: curl -fsSL https://antigravity.google/cli/install.sh | bash",
@@ -797,7 +706,7 @@ export class AgyProviderDriver {
       if (generation !== this.generation) return;
       const wasActive = this.active && !this.active.settled;
       this.worker = undefined;
-      this.cleanupLogDir(logDir);
+      this.backendWatch.cleanup();
       this.profile = undefined;
       this.boundConversationId = undefined;
       this.usageBaseline = undefined;
@@ -1046,7 +955,7 @@ export class AgyProviderDriver {
     turn.suspended = false;
     if (!retain) this.clearSuspendedTimer(turn);
     this.clearInactivityTimer(turn);
-    this.clearBackendWatch(turn);
+    this.backendWatch.disarm();
     if (turn.timer) {
       clearTimeout(turn.timer);
       turn.timer = undefined;
@@ -1093,7 +1002,7 @@ export class AgyProviderDriver {
     turn.suspended = false;
     if (!retain) this.clearSuspendedTimer(turn);
     this.clearInactivityTimer(turn);
-    this.clearBackendWatch(turn);
+    this.backendWatch.disarm();
     if (turn.timer) {
       clearTimeout(turn.timer);
       turn.timer = undefined;

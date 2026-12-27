@@ -9,20 +9,22 @@ import { resetPreflightCache } from "../extensions/lib/preflight.js";
  */
 export async function survivesLateLogCheck(
   driver: unknown,
-  logPath: () => string | undefined,
   change: Record<string, unknown>,
 ): Promise<boolean> {
   type Turn = Record<string, unknown> & { controller?: AbortController };
-  const inner = driver as { active?: Turn; checkBackendLog(turn: Turn): Promise<void> };
+  const inner = driver as {
+    active?: Turn;
+    backendWatch: { logPath?: string; check(): Promise<void> };
+  };
   const { readFile: read } = await import("node:fs/promises");
   for (let n = 0; n < 400; n++) {
-    const file = logPath();
+    const file = inner.backendWatch.logPath;
     if (inner.active && file && (await read(file, "utf8").catch(() => "")).includes("failed (")) break;
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
   const active = inner.active!;
   const before = Object.fromEntries(Object.keys(change).map((key) => [key, active[key]]));
-  const check = inner.checkBackendLog(active);
+  const check = inner.backendWatch.check();
   Object.assign(active, change);
   await check;
   const survived = inner.active === active && active.settled !== true && active.controller?.signal.aborted !== true;
