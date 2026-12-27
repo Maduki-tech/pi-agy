@@ -5,16 +5,13 @@ reasoning belong in the commit body. Group by release only; themed subsections a
 for releases big enough to need them.
 -->
 
-## Unreleased
+## 0.12.0
 
-- **Changed default:** when the Pi tool bridge fails, a chat turn now stops before agy starts instead of running on agy's own shell and file tools without asking. The next message tries the bridge again. Set `"providerBridgeFallback": true` to keep the old behavior.
-- Pi tool results over about 10 KB now reach the model in pages (`bridge_read_result`) instead of as a link to a file it may not open. Messages sent while the tool ran are on the first page; before, the model could miss them after a long result.
-- When agy silently retries a failing model request, a chat turn now stops with the real cause after 3 quota errors or 6 server errors. `PI_AGY_BACKEND_RETRIES` changes this; `0` turns it off.
-- Delegated runs warn when a file agy reported writing is missing, or one it reported deleting still exists.
-- pi-agy stops `agy` updating itself during its runs, and in chat delays agy's own compaction so Pi's runs first.
-- `PI_AGY_COMMAND` (or `AGY_BINARY`) runs a specific `agy` program.
-- A message sent while a bridged Pi tool runs now reaches agy with the tool result. If agy finishes without fetching that result, the message is sent with the next prompt.
-- The README explains chatting and delegating separately, and states which file changes and commands run without asking.
+- **Changed default:** if the Pi tool bridge fails, a chat turn now stops before agy starts, instead of letting agy use its own shell and file tools without asking. Your next message tries again. Set `"providerBridgeFallback": true` for the old behavior.
+- Messages you send while a Pi tool runs now reach agy with the tool's result, or with your next prompt if agy finished without reading it. Results over about 10 KB arrive in pages, with those messages on the first page.
+- Failures are easier to see: a chat turn stops with the real cause after 3 quota errors or 6 server errors that agy retries silently (`PI_AGY_BACKEND_RETRIES`; `0` turns this off). Delegated runs warn if a file agy says it wrote is missing, or one it says it deleted is still there.
+- pi-agy stops `agy` updating itself during its runs and delays agy's own chat compaction so Pi's runs first. `PI_AGY_COMMAND` runs a specific `agy` program.
+- The README now explains chatting and delegating separately, and says what can change files without asking.
 
 ## 0.11.0
 
