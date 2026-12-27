@@ -334,28 +334,35 @@ export function getProviderRunner(dir: string, sessionId?: string): ProviderTurn
           // it anyway is how a broken import became "the model has no shell":
           // the deny rules applied while the MCP server exposed nothing.
           const readyBridge = bridgeState?.kind === "ready" ? bridgeState.handle : undefined;
+          // Judge this turn's tools, not the last turn's: a bad catalog must not
+          // keep blocking turns after it is fixed.
+          const wantsLean = config.engine === "stream-json" && request.lean === true;
+          readyBridge?.setTools(request.bridgedTools, { lean: wantsLean });
           const bridgeHealth = readyBridge?.health();
           const bridge = readyBridge && bridgeHealth?.ok ? readyBridge : undefined;
-          let bridgeNote: string | undefined;
+          let bridgeProblem: string | undefined;
           if (bridgeState?.kind === "failed") {
-            bridgeNote = bridgeUnavailableNote({ dir: request.dir, reason: `it failed to start: ${bridgeState.reason}` });
+            bridgeProblem = `it failed to start: ${bridgeState.reason}`;
           } else if (readyBridge && !bridgeHealth?.ok) {
-            bridgeNote = bridgeUnavailableNote({
-              dir: request.dir,
-              reason: `its tool catalog is unusable: ${bridgeHealth?.error ?? "unknown error"}`,
-            });
+            bridgeProblem = `its tool catalog is unusable: ${bridgeHealth?.error ?? "unknown error"}`;
           }
           if (request.lean && !bridge) {
-            // Lean needs the bridge for on-demand tool schemas; that is a mode
-            // choice, so name the way out instead of a bare refusal.
+            // Lean needs the bridge for on-demand tool schemas, so
+            // providerBridgeFallback does not apply to it.
             throw new Error(
-              `Lean mode needs a working Pi tool bridge and none is available for ${request.dir}. ` +
-                "Run /agy lean off to continue with agy's own tools, or run /agy doctor and restart Pi after an update.",
+              `Lean mode needs a working Pi tool bridge and none is available for ${request.dir}` +
+                `${bridgeProblem === undefined ? "" : ` (${bridgeProblem})`}. ` +
+                "Send the message again to retry, or run /agy doctor; after an extension update, restart Pi.",
             );
           }
+          if (bridgeProblem !== undefined && !config.bridgeFallback) {
+            throw new Error(bridgeBlockedMessage({ dir: request.dir, reason: bridgeProblem }));
+          }
           owned.bridge = bridge;
-          owned.warning = bridgeNote;
-          const lean = config.engine === "stream-json" && request.lean ? await bridge!.stageLeanHome() : undefined;
+          owned.warning = bridgeProblem === undefined
+            ? undefined
+            : bridgeUnavailableNote({ dir: request.dir, reason: bridgeProblem });
+          const lean = wantsLean ? await bridge!.stageLeanHome() : undefined;
           const selectedDriver: AgyProviderDriver | AcpProviderDriver =
             config.engine === "acp" ? (workspace.acpDriver ??= new AcpProviderDriver()) : driver;
           owned.driver = selectedDriver;
@@ -375,7 +382,6 @@ export function getProviderRunner(dir: string, sessionId?: string): ProviderTurn
             release(owned, new Error(message));
           };
           if (bridge) {
-            bridge.setTools(request.bridgedTools, { lean: !!lean });
             bridge.setParkHandler((park) => {
               if (owned.failure) return false;
               owned.parks.add(park.callId);
@@ -583,6 +589,7 @@ async function loadProviderConfig(signal?: AbortSignal) {
   return {
     lean: config.providerLean === true,
     bridgeEnabled: bridgePolicy === "enabled",
+    bridgeFallback: config.providerBridgeFallback === true,
     engine: config.providerEngine ?? "stream-json",
   };
 }
@@ -612,6 +619,9 @@ async function ensureProviderBridge(workspace: ProviderWorkspace): Promise<Provi
   const closing = closingProviderWorkspaces.get(key);
   if (closing) await closing.promise;
   if (bridgeReset || providerWorkspaces.get(key) !== workspace) throw bridgeResetError();
+  // Retry a failed start each turn: it blocks the turn by default, so a passing
+  // cause must not outlive itself. The failure stays visible until then.
+  if (workspace.bridge?.state?.kind === "failed") delete workspace.bridge;
   const startup = (workspace.bridge ??= { ready: startProviderBridge(workspace) });
   const state = await startup.ready;
   // Reset detached this startup and now owns disposing of its result.
@@ -621,15 +631,22 @@ async function ensureProviderBridge(workspace: ProviderWorkspace): Promise<Provi
 }
 
 /**
- * What the user is told when the bridge cannot serve tools for a turn.
+ * Why a turn did not start, and every way forward.
  *
- * An unusable bridge used to refuse the turn outright ("Refusing to run with
- * the permission bypass and no Pi tool policy"). That turned a bridge defect
- * into a dead end: with the native shell denied and no bridged tools, the model
- * could only report that it was blocked. A turn now proceeds with agy's own
- * file and shell tools and says so, because a visible degradation is better
- * than a stalled agent.
+ * Without the bridge, agy's own shell and write tools would run under the
+ * permission bypass, outside Pi's tools and any gate the user added to them.
+ * That needs the user's choice, so the turn stops before agy is launched.
  */
+export function bridgeBlockedMessage(input: { dir: string; reason: string }): string {
+  return (
+    `agy provider: the Pi tool bridge is unusable for ${input.dir} (${input.reason}), so this turn was not started. ` +
+    "Send the message again to retry, or run /agy doctor; after an extension update, restart Pi. " +
+    "To let agy use its own file and shell tools without asking, run /agy bridge off, " +
+    'or set "providerBridgeFallback": true in agy-config.json to allow it only when the bridge fails.'
+  );
+}
+
+/** What the user is told after a turn that `providerBridgeFallback` let run without the bridge. */
 export function bridgeUnavailableNote(input: {
   dir: string;
   reason: string;

@@ -294,6 +294,9 @@ async function configCheck(signal?: AbortSignal): Promise<AgyDoctorCheck> {
     }
     const invalidBridge = "providerBridge" in record && typeof record.providerBridge !== "boolean";
     if (invalidBridge) invalid.push("providerBridge must be boolean (fails closed)");
+    if ("providerBridgeFallback" in record && typeof record.providerBridgeFallback !== "boolean") {
+      invalid.push("providerBridgeFallback must be boolean (fails closed)");
+    }
     if ("providerLean" in record && typeof record.providerLean !== "boolean") {
       invalid.push("providerLean must be boolean");
     }
@@ -319,7 +322,7 @@ async function configCheck(signal?: AbortSignal): Promise<AgyDoctorCheck> {
       status: invalid.length ? "warn" : "ok",
       detail: invalid.length
         ? `${configPath} · ${invalid.join("; ")}`
-        : `${configPath} · default ${model} · ${permissions} · provider bridge ${bridgeOff ? "off" : "on"} · lean ${lean ? "on" : "off"}`,
+        : `${configPath} · default ${model} · ${permissions} · provider bridge ${bridgeOff ? "off" : record.providerBridgeFallback === true ? "on (falls back to agy's own tools)" : "on"} · lean ${lean ? "on" : "off"}`,
     };
   } catch (error) {
     throwIfCancelled(signal);

@@ -7,6 +7,7 @@ for releases big enough to need them.
 
 ## Unreleased
 
+- **Changed default:** when the Pi tool bridge fails, a chat turn now stops before agy starts instead of running on agy's own shell and file tools without asking. The next message tries the bridge again. Set `"providerBridgeFallback": true` to keep the old behavior.
 - A message sent while a bridged Pi tool runs now reaches agy with the tool result. If agy finishes without fetching that result, the message is sent with the next prompt.
 - The README explains chatting and delegating separately, and states which file changes and commands run without asking.
 
