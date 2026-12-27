@@ -31,10 +31,9 @@ export function agyChildEnv(
 /**
  * Resolve the `agy` executable for this package's launches.
  *
- * `PI_AGY_COMMAND` or `AGY_BINARY` can point at an exact binary (for example a
- * checked copy pinned outside `agy`'s auto-updater); otherwise PATH lookup is
- * unchanged. Explicit launch-time values win over process.env.
+ * `PI_AGY_COMMAND` can point at an exact binary (for example a checked copy
+ * pinned outside `agy`'s auto-updater); otherwise PATH lookup is unchanged.
  */
 export function agyCommand(env: NodeJS.ProcessEnv = process.env): string {
-  return env.PI_AGY_COMMAND?.trim() || env.AGY_BINARY?.trim() || "agy";
+  return env.PI_AGY_COMMAND?.trim() || "agy";
 }

@@ -1681,6 +1681,22 @@ describe("provider tool round-trip", () => {
     });
   });
 
+  it("delivers an image-only steer after a parked tool result", async () => {
+    await withIsolatedAgentDir(async () => {
+      let staged = "";
+      const [delivery] = await deliveriesWithSteers(
+        ["p1"],
+        [{ role: "user", content: [{ type: "image", data: "aGk=", mimeType: "image/png" }] }],
+        async ([got]) => {
+          staged = /attached image saved at (\S+\.png)/.exec(got.text)?.[1] ?? "";
+          assert.equal(await readFile(staged, "utf8"), "hi");
+        },
+      );
+      assert.match(delivery.text, /^p1 result\n\n\[message added to the conversation[^\n]*\n\[attached image saved at [^\n]*$/);
+      await waitForImageCleanup(staged);
+    });
+  });
+
   it("emits a shadow toolUse on park and resumes on toolResult", async () => {
     await withIsolatedAgentDir(async () => {
     const config = path.join(process.env.PI_CODING_AGENT_DIR!, "agy-config.json");
