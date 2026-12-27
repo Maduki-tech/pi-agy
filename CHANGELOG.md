@@ -8,6 +8,7 @@ for releases big enough to need them.
 ## Unreleased
 
 - A message sent while a bridged Pi tool runs now reaches agy with the tool result. If agy finishes without fetching that result, the message is sent with the next prompt.
+- The README explains chatting and delegating separately, and states which file changes and commands run without asking.
 
 ## 0.11.0
 

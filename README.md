@@ -1,148 +1,163 @@
 # pi-agy
 
-**Run Gemini (Neon, Helium, Carbon, Hydrogen) and Claude models in Pi through Google's official Antigravity CLI (`agy`) — no API key, no token ever leaves `agy`.**
+**Use your Google Antigravity models, including Gemini and Claude, inside [Pi](https://pi.dev). No API key needed.**
 
 [![npm version](https://img.shields.io/npm/v/@juanbenjumea/pi-agy)](https://www.npmjs.com/package/@juanbenjumea/pi-agy)
 [![npm downloads](https://img.shields.io/npm/dm/@juanbenjumea/pi-agy)](https://www.npmjs.com/package/@juanbenjumea/pi-agy)
 
-```bash
-pi install npm:@juanbenjumea/pi-agy
-```
+pi-agy connects Pi to `agy`, Google's official Antigravity command-line tool, using the account you're already signed in to. You can use it in two ways:
 
-Requires Pi on Node.js >= 22.19.0 and an installed, signed-in `agy` CLI.
+| | Chat with a model | Delegate a task |
+| --- | --- | --- |
+| **How** | Pick an `antigravity/*` model in `/model` | Run `/agy <task>`, or ask Pi to use agy |
+| **What happens** | The model powers your Pi conversation | agy works on the task separately and reports back |
+| **Tools used** | Pi's tools for edits and commands; agy can still read files itself | agy's own tools |
+| **Before changes** | Follows your Pi setup; Pi doesn't ask by default | `accept-edits` asks once, then runs without further prompts |
 
 ![pi-agy models in Pi's /model picker](https://raw.githubusercontent.com/huaxel/pi-agy/main/assets/model-picker.png)
 
 ## Quick start
 
-1. Install the package:
+You need Pi on Node.js 22.19.0 or newer.
+
+1. Install the `agy` CLI, if you don't have it:
+
+   ```bash
+   curl -fsSL https://antigravity.google/cli/install.sh | bash
+   ```
+
+   On Windows, use PowerShell: `irm https://antigravity.google/cli/install.ps1 | iex`
+
+2. Install pi-agy:
 
    ```bash
    pi install npm:@juanbenjumea/pi-agy
    ```
 
-2. If `agy` isn't installed yet:
+3. Start Pi and run `/agy setup`. It checks `agy` and helps you sign in.
 
-   ```bash
-   curl -fsSL https://antigravity.google/cli/install.sh | bash   # Windows: irm https://antigravity.google/cli/install.ps1 | iex
-   ```
+4. Pick an `antigravity/*` model in `/model` and start chatting.
 
-3. Sign in by running `agy` once, or use `/agy setup` / `/login antigravity` inside Pi.
+If something doesn't work, run `/agy doctor`.
 
-4. Pick any `antigravity/*` model in `/model`.
+Install only one Antigravity extension at a time. Another package that registers `antigravity/*` models or the `/agy` command will conflict with this one.
 
-## Models
+## Chat with a model
 
-Models come live from `agy models`, so new ones appear without a package update. Examples from `agy` 1.6.1:
+The `/model` list comes from your installed `agy`, so new models appear without a pi-agy update. Depending on your account, it can include Gemini 4 (Neon, Carbon, Helium, Hydrogen), Claude Opus and Claude Sonnet. Models with several thinking levels appear once, with a thinking toggle.
 
-- **Gemini 4 Neon, Carbon, Helium, Hydrogen** — low / medium / high / xhigh thinking tiers
-- **Gemini Pro Orchestrator** (Neon, Carbon)
-- **Claude Opus 5.5, Claude Sonnet 5.5** — low / medium / high thinking tiers
+- **Tools:** the model can use the tools active in your Pi session. pi-agy calls this connection the *tool bridge*.
+- **Images:** you can attach images to your messages.
+- **Resuming:** when you reopen a Pi session, pi-agy continues the same agy conversation when it can.
+- **Messages while a tool runs:** agy receives them with the tool's result, or with your next prompt if it finished without reading that result.
 
-Multi-tier families collapse into one `/model` entry with a thinking toggle. Whatever your installed `agy models` reports is the source of truth.
+## Delegate a task
 
-## What you get
-
-- **Every `agy` model in `/model`** — the catalog comes from `agy models`; multi-tier families collapse into one entry with a thinking toggle.
-- **Session continuity** — a warm `agy` process per Pi session and directory, transcript-anchored resume across restarts, and image attachments.
-- **Your tools, your approvals** — Pi's active tools are exposed to agy over a local, token-authenticated MCP bridge. agy's own shell and write tools are denied, so mutations go through Pi's approvals and diffs. Reads and global `agy` MCP servers are not sandboxed. Opt out with `/agy bridge off`.
-- **Delegation, foreground or background** — `/agy` and the `agy_execute` tool run self-contained tasks in `plan`, `accept-edits`, or `sandbox` mode. Use `background=true` with `agy_tasks` for long runs, `continue` / `conversation_id` to resume, and `json_schema` to get a validated `structured_output` alongside the reply.
-- **Quota awareness** — `/agy usage`, `/agy quota`, and `/agy doctor` show account limits and bridge health before a turn fails; `quotaBalancing` can steer the default model toward the cooler quota group.
-- **Guardrails on write runs** — `accept-edits` delegation shows pre-run git dirt and the repository's detected verification command (and the file that defines it) before asking for approval, then attributes changed files against that baseline.
-
-## What pi-agy does that others don't
-
-Based on the other `agy` bridges' published READMEs (Dec 2026):
-
-| Capability | pi-agy | Other agy bridges |
-| --- | --- | --- |
-| **Schema-validated delegation** | `agy_execute(json_schema=...)` returns a validated `structured_output` separate from the reply text | text-only delegation |
-| **Write-run guardrails** | `accept-edits` shows pre-run git dirt and the repo's verify command (with its defining file) before approval, then attributes changes against the baseline | approval prompt only, if any |
-| **Quota-aware default routing** | `quotaBalancing` picks the default model from recent usage balance; `defaultModelCommand` lets a script choose | fixed default alias |
-| **Prompt-cache discipline** | Stable per-workspace bridge and image paths, canonical tool ordering, a warm child sized to the cache window, and cache-hit rate in `/agy` | session reuse; cache behavior not reported |
-
-## Related packages
-
-Same workspace, same subprocess runtime:
-
-- [`@juanbenjumea/pi-agent-runtime`](https://github.com/huaxel/pi-agent-runtime) — the process lifecycle and framing layer under pi-agy, pi-vibe-acp, and pi-claude-code.
-- [`@juanbenjumea/pi-vibe-acp`](https://github.com/huaxel/pi-vibe-acp) — Mistral Vibe models in Pi over ACP.
-- [`pi-claude-code`](https://github.com/huaxel/pi-claude-code) — Claude Pro/Max subscriptions through Claude Code in Pi.
-
-## Account safety
-
-This package never holds a Google token and never calls Google's APIs:
-
-- It does not ship an OAuth client and never writes to `auth.json`.
-- Every model turn is the `agy` child process of your installed, signed-in CLI.
-- Sign-in is relayed from `agy`'s own login flow (`/login antigravity`, `/agy setup`).
-
-Install only one Antigravity provider at a time — another package that registers `antigravity/*` or `/agy` will collide with this one. This package is not affiliated with or endorsed by Google.
-
-## Usage
-
-### Native models (`/model`)
-
-Pick any `antigravity/*` model directly in Pi:
-
-- **Live catalog & effort tiers** — discovered from `agy models` (multi-tier families collapse into one entry with a thinking toggle).
-- **Per-session continuity** — warm `agy` process per Pi session and directory, with image attachments and transcript-anchored resume across restarts.
-- **Pi tool bridge (on by default)** — exposes Pi's active tools over a local token-authenticated MCP bridge and denies `agy`'s own shell and write tools so mutations go through Pi's approvals and diffs. Reads and global `agy` MCP servers are not sandboxed. Opt out with `/agy bridge off`.
-
-### Provider engine (`/agy engine`)
-
-Two transports drive `agy` for provider turns; switch with `/agy engine acp` or `/agy engine stream-json` (the next turn uses it, and conversations are engine-scoped):
-
-- **stream-json** (default) — the persistent `agy --input-format stream-json` child, including experimental `/agy lean` mode.
-- **acp** — `agy acp` over the Agent Client Protocol through the shared `@juanbenjumea/pi-agent-runtime/acp` client: exact per-turn usage, `session/load` resume, in-process `session/cancel`, and the Pi tool bridge attached through `session/new` `mcpServers`. Native shell and write tools stay denied through a staged private `--gemini-dir` settings document that shares `agy`'s own auth by symlink and never copies credentials. Lean mode requires stream-json.
-
-### Delegation (`/agy` and `agy_execute`)
-
-Hand off self-contained tasks in `plan`, `accept-edits`, or `sandbox` mode:
+Use `/agy` to hand agy a self-contained task:
 
 ```text
 /agy plan flash investigate the failing tests
+/agy accept-edits fix the failing tests
 /agy continue fix the remaining issues
-/agy sessions | agents | usage | quota | doctor
-/agy bridge on|off|status
-/agy engine acp|stream-json|status
-/agy lean on|off|status
 ```
 
-From a Pi session, `agy_execute` supports `model`, `agent`, `continue` / `conversation_id`, `background=true` (managed per session via `agy_tasks`), `json_schema`, and `context=summary|recent`.
+If you leave out the mode, model or task, Pi asks you for it.
+
+| Mode | Use it to |
+| --- | --- |
+| `plan` | Investigate and propose changes without making them |
+| `accept-edits` | Edit files and run commands, after you approve the run |
+| `sandbox` | Run a task under agy's own `--sandbox` restrictions |
+
+Before an `accept-edits` run, pi-agy shows the task, the model, any uncommitted changes, and the project's check command if it finds one. Afterwards, in a git repository, it lists the files that changed. Files that already had uncommitted changes are marked separately, because pi-agy can't tell whose edits they contain.
+
+You can also ask Pi in plain language, for example "use agy to review this module". Pi then calls the `agy_execute` tool, which can also:
+
+- run in the background (`background`), with `agy_tasks` to check on, collect or cancel the run
+- continue an earlier conversation (`continue` or `conversation_id`)
+- return JSON that matches a schema you provide (`json_schema`)
+- include some of your Pi conversation (`context`), which is off by default and asks you first
+
+`/agy` works only in Pi's interactive terminal. `accept-edits` always needs a session where Pi can ask for your approval.
+
+## Safety and privacy
+
+**What can change your files**
+
+- **Chatting:** agy's own shell and file-writing tools are blocked, so edits and commands go through Pi's tools. Pi doesn't ask before each tool call unless you've added an extension that does.
+- **If the tool bridge isn't available:** agy uses its own shell and file tools for that turn, without asking, and pi-agy tells you after the answer. The same access applies whenever you turn the bridge off with `/agy bridge off`.
+- **Delegating with `accept-edits`:** you approve the run once. After that, agy can edit files and run commands without asking again. To block its shell and file-writing tools, set `skipPermissions` to `false`.
+- **Not restricted:** agy can read files itself, and any MCP servers you've configured in `agy` stay available to it.
+
+For untrusted code or unattended work, run Pi in a container or virtual machine.
+
+**Your account and data**
+
+- `agy` handles sign-in and every request to the model. pi-agy has no Google login of its own, doesn't copy or store your Google credentials, and doesn't write them to Pi's `auth.json`.
+- Your prompts, and any files or tool output the model reads, are sent through `agy` to the model provider.
+
+pi-agy is not affiliated with or endorsed by Google.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `/agy [mode] [model] <task>` | Delegate a task |
+| `/agy continue <task>` | Continue the most recent agy conversation in this directory, which may be a chat |
+| `/agy sessions` | Browse earlier agy conversations |
+| `/agy agents` | List your custom agy agents |
+| `/agy usage` or `/agy quota` | Show your account limits |
+| `/agy setup` | Check the `agy` installation and sign-in |
+| `/agy doctor` | Diagnose problems |
+| `/agy bridge on\|off\|status` | Control whether chat models use Pi's tools |
+| `/agy engine stream-json\|acp\|status` | Choose how pi-agy talks to `agy` (see [Advanced](#advanced)) |
+| `/agy lean on\|off\|status` | Turn experimental lean mode on or off (see [Advanced](#advanced)) |
 
 ## Configuration
 
-Optional: `$PI_CODING_AGENT_DIR/agy-config.json` (default `~/.pi/agent/agy-config.json`).
+Configuration is optional. Settings live in `~/.pi/agent/agy-config.json`, or in `$PI_CODING_AGENT_DIR/agy-config.json` if you set that variable.
 
 ```json
 {
-  "defaultModel": "flash-medium",
-  "skipPermissions": true,
-  "providerBridge": true
+  "defaultModel": "flash-high",
+  "providerEngine": "stream-json"
 }
 ```
 
-- `defaultModel` / `defaultModelCommand` / `quotaBalancing` — delegated model default (resolved in that order).
-- `skipPermissions` — default `true` for `accept-edits`; `false` denies `agy`'s native shell and write tools.
-- `providerBridge` — default `true`; `false` runs `agy` plain on provider turns.
-- `providerEngine` — `"stream-json"` (default) or `"acp"`; provider transport (`/agy engine`).
-- `providerLean` — experimental, default `false`; minimal `agy` agent using only the Pi bridge (`/agy lean on|off`; stream-json only).
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `defaultModel` | `flash-medium` | Model Pi uses for `agy_execute` when none is chosen. `/agy` asks you instead |
+| `skipPermissions` | `true` | Lets `accept-edits` runs use agy's own shell and file-writing tools. `false` blocks them |
+| `providerBridge` | `true` | Gives chat models Pi's tools and blocks agy's own shell and file-writing tools |
+| `providerEngine` | `stream-json` | How chat models connect to `agy`: `stream-json` or `acp` |
+| `providerLean` | `false` | Experimental lean mode |
+| `defaultModelCommand` | none | Shell command that prints the default model for `agy_execute`. Used only if `defaultModel` is not set |
+| `quotaBalancing` | `false` | Switches the `agy_execute` default to Claude Sonnet after heavy recent Gemini use. Used only if `defaultModel` and `defaultModelCommand` are not set |
+
+If the file exists but can't be read, chat turns stop with an error, and delegated runs can't use agy's own shell and file-writing tools until you fix it.
+
+## Advanced
+
+**Engines.** Both engines run your installed `agy`, and each keeps its own conversations. A change takes effect on the next turn.
+
+- `stream-json` (default) keeps an `agy` process running between turns.
+- `acp` uses the [Agent Client Protocol](https://agentclientprotocol.com) through `agy acp`. It is newer and opt-in, and doesn't support lean mode.
+
+**Lean mode** (experimental) starts `agy` with a minimal agent that uses only Pi's tools. It needs the tool bridge and the `stream-json` engine.
+
+**Sign-in files.** Lean mode and the `acp` engine give `agy` a private settings folder that links to your existing sign-in files instead of copying them.
 
 ## Development
 
-Uses [`@juanbenjumea/pi-agent-runtime`](https://github.com/huaxel/pi-agent-runtime) (Pi supplies peer packages).
-
 ```bash
-npm run gate           # typecheck + full test suite + tarball check + bridge contracts
-npm run gate:portable  # portable CI subset (macOS/Windows)
-npm test               # full suite including replayed agy protocol corpus
-npm run check:release-notes  # keep release notes around 2-3 rows (~200 words)
+npm install
+npm run gate           # type check, all tests, package check and bridge checks
+npm run gate:portable  # the smaller set CI runs on macOS and Windows
 ```
 
-Enable the tracked pre-push hook once per clone with `git config core.hooksPath .githooks`.
+These checks don't call a model. To update the recorded `agy` output used by the tests, see [tests/fixtures/agy-corpus/README.md](tests/fixtures/agy-corpus/README.md).
 
-See [tests/fixtures/agy-corpus/README.md](tests/fixtures/agy-corpus/README.md) for protocol corpus updates.
+Related packages: [`pi-agent-runtime`](https://github.com/huaxel/pi-agent-runtime) (the process layer pi-agy uses), [`pi-vibe-acp`](https://github.com/huaxel/pi-vibe-acp) (Mistral Vibe in Pi) and [`pi-claude-code`](https://github.com/huaxel/pi-claude-code) (Claude Code in Pi).
 
 ## License
 
