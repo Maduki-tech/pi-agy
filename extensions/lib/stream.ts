@@ -102,6 +102,15 @@ export interface AgyRunResult {
   duration_seconds?: number;
   /** Bounded observations from subagent stream steps; not live lifecycle state. */
   subagents?: AgyObservedSubagent[];
+  /**
+   * File targets from DONE tool steps, as agy reported them. These are claims:
+   * a denied write can still report a DONE step, so callers verify existence.
+   */
+  files_written?: string[];
+  /** File targets from DONE delete steps, unless a later step wrote them again. */
+  files_deleted?: string[];
+  /** Command lines from DONE `run_command` steps. */
+  commands_run?: string[];
 }
 
 /** Structured state that a one-line label cannot carry. */
@@ -323,6 +332,63 @@ export function nativeDenialFromStep(step: AgyStepUpdate): AgyDeniedAction | und
   return { action, ...(target ? { display_name: target } : {}) };
 }
 
+const MAX_EVIDENCE_ITEMS = 64;
+const MAX_EVIDENCE_CHARS = 500;
+/** Native agy tools whose successful step claims a file mutation. */
+const FILE_WRITE_TOOLS = new Set([
+  "write_file",
+  "write_to_file",
+  "edit_file",
+  "replace_file_content",
+  "multi_replace_file_content",
+  "sed_file",
+  "notebook_edit",
+]);
+const FILE_DELETE_TOOLS = new Set(["delete_file"]);
+
+function cleanEvidencePath(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const clean = stripTerminalSequences(value)
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")
+    .trim()
+    .slice(0, MAX_EVIDENCE_CHARS);
+  return clean || undefined;
+}
+
+function appendEvidence(list: string[] | undefined, value: string): string[] {
+  const current = list ?? [];
+  if (current.includes(value) || current.length >= MAX_EVIDENCE_ITEMS) return current;
+  return [...current, value];
+}
+
+/**
+ * Collect evidence from a terminal DONE tool step only. ACTIVE steps are
+ * progress, and ERROR steps (including refused writes) must never count as
+ * actions that happened.
+ */
+function collectStepEvidence(next: AgyRunResult, step: AgyStepUpdate): void {
+  if (step.step_type !== "tool" || step.state !== "DONE") return;
+  const tool = cleanEvidencePath(step.tool_name ?? step.tool_info?.name)?.toLowerCase();
+  if (!tool) return;
+  const parameters = step.tool_info?.parameters ?? {};
+  const deletes = FILE_DELETE_TOOLS.has(tool);
+  if (deletes || FILE_WRITE_TOOLS.has(tool)) {
+    const file = cleanEvidencePath(
+      parameters.TargetFile ?? parameters.Path ?? parameters.FilePath ?? parameters.file_path ?? parameters.path,
+    );
+    if (!file) return;
+    // The last step on a path decides whether it should exist afterwards.
+    const [claim, undone] = deletes
+      ? (["files_deleted", "files_written"] as const)
+      : (["files_written", "files_deleted"] as const);
+    next[claim] = appendEvidence(next[claim], file);
+    next[undone] = next[undone]?.filter((entry) => entry !== file);
+  } else if (tool === "run_command") {
+    const command = cleanDeniedActionField(parameters.CommandLine ?? parameters.command);
+    if (command) next.commands_run = appendEvidence(next.commands_run, command);
+  }
+}
+
 export function normalizeAgyDeniedActions(value: unknown): AgyDeniedAction[] | undefined {
   if (!Array.isArray(value)) return undefined;
   // An explicit empty list reports zero. Omission or an entirely malformed
@@ -408,6 +474,7 @@ export function accumulateRunResult(parsed: AgyStreamLine, current: AgyRunResult
   if (typeof step?.conversation_id === "string") next.conversation_id = step.conversation_id;
   if (step) {
     next.subagents = observeAgySubagents(next.subagents, step);
+    collectStepEvidence(next, step);
     const nativeDenial = nativeDenialFromStep(step);
     if (nativeDenial) {
       const known = next.native_denials ?? [];

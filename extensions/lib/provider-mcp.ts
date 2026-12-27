@@ -45,7 +45,7 @@ import { MAX_BRIDGED_RESULT_CHARS, truncate } from "./output.js";
 import { isBridgeInputWithinBudget } from "./bridge-input-budget.js";
 import { PROVIDER_DRIVER_IDLE_MS } from "./provider-driver.js";
 import { createReadOnlyBridgeTools, stringArg, toolText } from "./provider-mcp-tools.js";
-import { BUILTIN_BRIDGE_TOOL_NAMES, LEAN_TOOL_INFO_NAME, POLL_TOOL_NAME, type BridgeToolDef } from "./provider-tools.js";
+import { BUILTIN_BRIDGE_TOOL_NAMES, LEAN_TOOL_INFO_NAME, POLL_TOOL_NAME, READ_RESULT_TOOL_NAME, type BridgeToolDef } from "./provider-tools.js";
 
 export { BRIDGE_TOKEN_HEADER } from "./provider-mcp-config.js";
 
@@ -72,9 +72,53 @@ const MAX_BODY_BYTES = 1024 * 1024;
 
 export { MAX_BRIDGED_RESULT_CHARS };
 
-/** Relay-bound a Pi tool result; the marker distinguishes a cut payload from real content. */
-function boundedResultText(text: string): string {
-  return truncate(text, MAX_BRIDGED_RESULT_CHARS);
+/**
+ * Largest tool-result text delivered inline. agy 1.5.30+/1.6.x replaces a tool
+ * result over 10,240 bytes with a link to a file (measured on agy 1.6.4 through
+ * this MCP bridge: an 8,192-byte result reached the model intact, a 20,480-byte
+ * result became a 169-byte stub path). The model may open part of that file or
+ * none of it, so it can miss text it was never told about. Keep headroom
+ * under that byte cap and page anything larger via `bridge_read_result`.
+ */
+export const MAX_INLINE_RESULT_BYTES = 9_600;
+/** Reserved bytes for the range/continuation note appended to each page. */
+const PAGE_NOTE_RESERVE_BYTES = 360;
+const MAX_RETAINED_RESULTS = 16;
+
+/** Split a result into page-sized UTF-8 chunks; each page fits the inline cap. */
+function buildResultPages(text: string, handle: string): string[] {
+  const chunks: string[] = [];
+  let rest = text;
+  const chunkBudget = MAX_INLINE_RESULT_BYTES - PAGE_NOTE_RESERVE_BYTES;
+  while (rest.length > 0) {
+    const { chunk, rest: next } = takeUtf8Prefix(rest, chunkBudget);
+    chunks.push(chunk);
+    rest = next;
+  }
+  const totalBytes = Buffer.byteLength(text, "utf8");
+  const totalPages = chunks.length;
+  let start = 0;
+  return chunks.map((chunk, index) => {
+    const page = index + 1;
+    const end = start + Buffer.byteLength(chunk, "utf8");
+    const range = `bytes ${start + 1}-${end} of ${totalBytes}`;
+    start = end;
+    return page === totalPages
+      ? `${chunk}\n\n[Pi tool result ${range}, page ${page}/${totalPages} (end of result). This continues the same tool result.]`
+      : `${chunk}\n\n[Pi tool result ${range}, page ${page}/${totalPages}. Call ${READ_RESULT_TOOL_NAME} with {"handle":"${handle}","page":${page + 1}} to read the next page; it continues the same tool result.]`;
+  });
+}
+
+/** Consume at most `maxBytes` UTF-8 bytes without splitting a character. */
+function takeUtf8Prefix(text: string, maxBytes: number): { chunk: string; rest: string } {
+  const buffer = Buffer.from(text, "utf8");
+  if (buffer.length <= maxBytes) return { chunk: text, rest: "" };
+  let end = maxBytes;
+  while (end > 0 && (buffer[end]! & 0xc0) === 0x80) end -= 1;
+  return {
+    chunk: buffer.subarray(0, end).toString("utf8"),
+    rest: buffer.subarray(end).toString("utf8"),
+  };
 }
 /** What the bridge can actually advertise, as agy would see it. */
 export interface McpBridgeHealth {
@@ -131,6 +175,8 @@ export interface BridgePark {
 export interface BridgeToolResult {
   text: string;
   isError: boolean;
+  /** The end of `text` that is mid-tool messages, not the tool's own result. */
+  messages?: string;
 }
 
 export type BridgeParkHandler = (park: BridgePark) => boolean;
@@ -172,6 +218,7 @@ export async function startMcpBridge(
   let toolsListed = 0;
   let parkHandler: BridgeParkHandler | undefined;
   const parks = new Map<string, (result: BridgeToolResult) => void>();
+  const retainedResults = new Map<string, { pages: string[]; isError: boolean }>();
   const escalations = new Map<
     string,
     { name: string; result?: BridgeToolResult; wakePoll?: () => void }
@@ -188,6 +235,33 @@ export async function startMcpBridge(
   const sessions = new Map<string, BridgeSession>();
   const pendingSessions = new Set<BridgeSession>();
   const parkOwners = new Map<string, BridgeSession>();
+
+  /**
+   * Relay-bound a Pi tool result and keep it under agy's inline limit. Results
+   * too large for one inline response are retained and served as pages, so the
+   * model receives the text instead of a file link.
+   *
+   * Mid-tool messages lead a paged result: agy may never read past page 1, and
+   * the messages already count as delivered.
+   */
+  const deliverResult = ({ text, isError, messages }: BridgeToolResult) => {
+    const bounded = truncate(text, MAX_BRIDGED_RESULT_CHARS);
+    if (Buffer.byteLength(bounded, "utf8") <= MAX_INLINE_RESULT_BYTES) return toolText(bounded, isError);
+    const handle = randomBytes(6).toString("hex");
+    const pages = buildResultPages(
+      messages && bounded.endsWith(messages)
+        ? `${messages.trimStart()}\n\n[result of the tool call]:\n${bounded.slice(0, -messages.length)}`
+        : bounded,
+      handle,
+    );
+    retainedResults.set(handle, { pages, isError });
+    while (retainedResults.size > MAX_RETAINED_RESULTS) {
+      const oldest = retainedResults.keys().next().value;
+      if (oldest === undefined) break;
+      retainedResults.delete(oldest);
+    }
+    return toolText(pages[0]!, isError);
+  };
 
   /**
    * The exact tool list agy would receive, built defensively.
@@ -210,7 +284,7 @@ export async function startMcpBridge(
         }] : []),
         ...bridgedTools.map((tool) => ({
           name: tool.name,
-          description: `${tool.description} (Pi tool: runs with Pi permissions and review. Long calls over 20s report STILL RUNNING; fetch via ${POLL_TOOL_NAME}.)`,
+          description: `${tool.description} (Pi tool: runs with Pi permissions and review. Long calls over 20s report STILL RUNNING; fetch via ${POLL_TOOL_NAME}. Long results arrive paged; continue via ${READ_RESULT_TOOL_NAME}.)`,
           inputSchema: tool.inputSchema,
         })),
         ...readOnlyTools.list(),
@@ -224,6 +298,19 @@ export async function startMcpBridge(
               callId: { type: "string", description: "Call ID returned in the STILL RUNNING message." },
             },
             required: ["callId"],
+          },
+        },
+        {
+          name: READ_RESULT_TOOL_NAME,
+          description:
+            "Read a later page of a long Pi tool result that arrived paged. It answers from the result already received and runs nothing again.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              handle: { type: "string", description: "Handle from the page note." },
+              page: { type: "integer", description: "Page number to read (page 1 is delivered with the result)." },
+            },
+            required: ["handle", "page"],
           },
         },
       ];
@@ -310,7 +397,26 @@ export async function startMcpBridge(
         }
         // A terminal result is delivered once, even if the original park was discarded.
         escalations.delete(callId);
-        return toolText(boundedResultText(record.result.text), record.result.isError);
+        return deliverResult(record.result);
+      }
+      if (name === READ_RESULT_TOOL_NAME) {
+        const handle = stringArg(args.handle);
+        if (!handle) return toolText("Error: 'handle' argument is required.", true);
+        const record = retainedResults.get(handle);
+        if (!record) {
+          return toolText(
+            `Error: no retained Pi tool result for handle "${handle}". It may have expired or the bridge restarted; re-run the Pi tool if needed.`,
+            true,
+          );
+        }
+        const page = typeof args.page === "number" ? args.page : Number(args.page);
+        if (!Number.isInteger(page) || page < 1 || page > record.pages.length) {
+          return toolText(
+            `Error: page ${String(args.page)} is out of range; this result has pages 1-${record.pages.length}.`,
+            true,
+          );
+        }
+        return toolText(record.pages[page - 1]!, page === 1 ? record.isError : false);
       }
       const bridged = bridgedTools.find((tool) => tool.name === name);
       if (bridged) {
@@ -376,10 +482,7 @@ export async function startMcpBridge(
         if (!parked) {
           return toolText("Pi turn is not awaiting tool calls; the call was not executed.", true);
         }
-        return {
-          content: [{ type: "text" as const, text: boundedResultText(parked.text) }],
-          ...(parked.isError ? { isError: true as const } : {}),
-        };
+        return deliverResult(parked);
       }
       return toolText(`Unknown tool: ${name}`, true);
     } catch (error) {

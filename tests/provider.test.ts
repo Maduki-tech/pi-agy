@@ -1758,7 +1758,7 @@ describe("provider tool round-trip", () => {
     assert.doesNotMatch(resumedTextEnd.content, /pre-tool commentary|resumed draft/);
     // Deliveries carry the bridge park id (what agy waits on), matched via
     // the shadow toolCall id (what Pi's transcript carries).
-    assert.deepEqual(deliveries, [{ callId: "park-1", text: `file says hi${steerBlock("thanks")}`, isError: false }]);
+    assert.deepEqual(deliveries, [{ callId: "park-1", text: `file says hi${steerBlock("thanks")}`, isError: false, messages: steerBlock("thanks") }]);
     const dones = factory.events.filter((event) => event.type === "done") as unknown as Array<{
       reason: string;
       message?: { content: Array<{ type: string; text?: string }> };

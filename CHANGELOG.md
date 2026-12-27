@@ -8,6 +8,11 @@ for releases big enough to need them.
 ## Unreleased
 
 - **Changed default:** when the Pi tool bridge fails, a chat turn now stops before agy starts instead of running on agy's own shell and file tools without asking. The next message tries the bridge again. Set `"providerBridgeFallback": true` to keep the old behavior.
+- Pi tool results over about 10 KB now reach the model in pages (`bridge_read_result`) instead of as a link to a file it may not open. Messages sent while the tool ran are on the first page; before, the model could miss them after a long result.
+- When agy silently retries a failing model request, a chat turn now stops with the real cause after 3 quota errors or 6 server errors. `PI_AGY_BACKEND_RETRIES` changes this; `0` turns it off.
+- Delegated runs warn when a file agy reported writing is missing, or one it reported deleting still exists.
+- pi-agy stops `agy` updating itself during its runs, and in chat delays agy's own compaction so Pi's runs first.
+- `PI_AGY_COMMAND` (or `AGY_BINARY`) runs a specific `agy` program.
 - A message sent while a bridged Pi tool runs now reaches agy with the tool result. If agy finishes without fetching that result, the message is sent with the next prompt.
 - The README explains chatting and delegating separately, and states which file changes and commands run without asking.
 

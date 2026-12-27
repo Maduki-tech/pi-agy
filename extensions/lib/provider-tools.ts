@@ -133,6 +133,7 @@ function unwrapRootComposition(
 }
 
 export const POLL_TOOL_NAME = "bridge_poll_result";
+export const READ_RESULT_TOOL_NAME = "bridge_read_result";
 export const READ_ONLY_BRIDGE_TOOL_NAMES = [
   "agy_sessions_list",
   "agy_quota_report",
@@ -150,7 +151,7 @@ export const READ_ONLY_BRIDGE_TOOL_NAMES = [
  * exactly this set.
  */
 export const BUILTIN_BRIDGE_TOOL_NAMES: ReadonlySet<string> = new Set([
-  ...READ_ONLY_BRIDGE_TOOL_NAMES, POLL_TOOL_NAME,
+  ...READ_ONLY_BRIDGE_TOOL_NAMES, POLL_TOOL_NAME, READ_RESULT_TOOL_NAME,
 ]);
 
 export const LEAN_TOOL_INFO_NAME = "bridge_tool_info";

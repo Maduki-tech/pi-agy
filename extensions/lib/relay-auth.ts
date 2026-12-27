@@ -18,6 +18,7 @@
  */
 
 import type { ChildProcess } from "node:child_process";
+import { agyChildEnv, agyCommand } from "./agy-env.js";
 
 import { getSpawn, killProcessTree } from "./spawn.js";
 
@@ -114,7 +115,7 @@ interface RelayDeps {
   spawn(
     command: string,
     args: string[],
-    options: { cwd: string; stdio: ("ignore" | "pipe")[]; detached: boolean },
+    options: { cwd: string; env?: NodeJS.ProcessEnv; stdio: ("ignore" | "pipe")[]; detached: boolean },
   ): ChildProcess;
 }
 
@@ -160,8 +161,9 @@ export function startAgyLoginRelay(
 
     let child: ChildProcess;
     try {
-      child = spawn("agy", ["acp"], {
+      child = spawn(agyCommand(), ["acp"], {
         cwd: options.cwd,
+        env: agyChildEnv(),
         stdio: ["pipe", "pipe", "pipe"],
         detached: process.platform !== "win32",
       });

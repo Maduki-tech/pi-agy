@@ -24,6 +24,7 @@ import {
 import {
   BRIDGE_TOKEN_HEADER,
   MAX_BRIDGED_RESULT_CHARS,
+  MAX_INLINE_RESULT_BYTES,
   startMcpBridge,
   type McpBridgeHandle,
 } from "../extensions/lib/provider-mcp.js";
@@ -48,8 +49,8 @@ async function withIsolatedAgentDir<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-async function startBridge(dir: string): Promise<McpBridgeHandle> {
-  const handle = await startMcpBridge(dir);
+async function startBridge(dir: string, options?: Parameters<typeof startMcpBridge>[1]): Promise<McpBridgeHandle> {
+  const handle = await startMcpBridge(dir, options);
   assert.ok(handle, "bridge failed to start");
   handles.push(handle);
   return handle;
@@ -288,7 +289,7 @@ describe("MCP bridge", () => {
         const listed = await client.listTools();
         assert.deepEqual(
           listed.tools.map((tool) => tool.name),
-          ["agy_sessions_list", "agy_quota_report", "agy_model_catalog", "activate_skill", "bridge_poll_result"],
+          ["agy_sessions_list", "agy_quota_report", "agy_model_catalog", "activate_skill", "bridge_poll_result", "bridge_read_result"],
         );
         assert.equal(handle.describe().toolCount, listed.tools.length);
         const sessions = (await client.callTool({ name: "agy_sessions_list", arguments: { dir } })) as {
@@ -351,13 +352,13 @@ describe("MCP bridge", () => {
       const token = await readToken(handle.configDir);
       const clientA = await connectClient(handle.url, token);
       try {
-        assert.equal((await clientA.listTools()).tools.length, 5);
+        assert.equal((await clientA.listTools()).tools.length, BUILTIN_BRIDGE_TOOL_NAMES.size);
       } finally {
         await clientA.close();
       }
       const clientB = await connectClient(handle.url, token);
       try {
-        assert.equal((await clientB.listTools()).tools.length, 5);
+        assert.equal((await clientB.listTools()).tools.length, BUILTIN_BRIDGE_TOOL_NAMES.size);
         const sessions = (await clientB.callTool({ name: "agy_sessions_list", arguments: { dir } })) as {
           content: Array<{ text: string }>;
         };
@@ -371,8 +372,8 @@ describe("MCP bridge", () => {
         connectClient(handle.url, token),
       ]);
       try {
-        assert.equal((await clientC.listTools()).tools.length, 5);
-        assert.equal((await clientD.listTools()).tools.length, 5);
+        assert.equal((await clientC.listTools()).tools.length, BUILTIN_BRIDGE_TOOL_NAMES.size);
+        assert.equal((await clientD.listTools()).tools.length, BUILTIN_BRIDGE_TOOL_NAMES.size);
       } finally {
         await Promise.all([clientC.close(), clientD.close()]);
       }
@@ -410,7 +411,7 @@ describe("MCP bridge", () => {
       await new Promise((resolve) => setTimeout(resolve, 1_100));
       const clientB = await connectClient(handle.url, token);
       try {
-        assert.equal((await clientB.listTools()).tools.length, 5);
+        assert.equal((await clientB.listTools()).tools.length, BUILTIN_BRIDGE_TOOL_NAMES.size);
         await assert.rejects(clientA.listTools(), "the evicted session answered after its slot was reclaimed");
       } finally {
         await Promise.allSettled([clientA.close(), clientB.close()]);
@@ -436,7 +437,7 @@ describe("MCP bridge", () => {
       await assert.rejects(first.listTools(), "the reaped session answered after its window");
       const second = await connectClient(handle.url, token);
       try {
-        assert.equal((await second.listTools()).tools.length, 5);
+        assert.equal((await second.listTools()).tools.length, BUILTIN_BRIDGE_TOOL_NAMES.size);
       } finally {
         await Promise.allSettled([second.close(), first.close()]);
       }
@@ -492,7 +493,7 @@ describe("MCP bridge", () => {
       }
       const client = await connectClient(handle.url, token);
       try {
-        assert.equal((await client.listTools()).tools.length, 5);
+        assert.equal((await client.listTools()).tools.length, BUILTIN_BRIDGE_TOOL_NAMES.size);
       } finally {
         await client.close();
       }
@@ -692,7 +693,7 @@ describe("MCP bridge", () => {
       // No pending/session slot was consumed before the refusal.
       const fresh = await connectClient(handle.url, token);
       try {
-        assert.equal((await fresh.listTools()).tools.length, 5);
+        assert.equal((await fresh.listTools()).tools.length, BUILTIN_BRIDGE_TOOL_NAMES.size);
       } finally {
         await fresh.close();
       }
@@ -750,7 +751,7 @@ describe("MCP bridge", () => {
         assert.equal(largeString.status, 200);
         assert.match(largeString.text, /budget-ok/);
         assert.equal(calls, 3);
-        assert.equal((await client.listTools()).tools.length, 6);
+        assert.equal((await client.listTools()).tools.length, BUILTIN_BRIDGE_TOOL_NAMES.size + 1);
         assert.match(JSON.stringify(await client.callTool({ name: "budget_probe", arguments: {} })), /budget-ok/);
         assert.equal(calls, 4);
         const deleted = await fetch(handle.url, { method: "DELETE", headers, signal: AbortSignal.timeout(10_000) });
@@ -761,8 +762,8 @@ describe("MCP bridge", () => {
       }
       const [freshA, freshB] = await Promise.all([connectClient(handle.url, token), connectClient(handle.url, token)]);
       try {
-        assert.equal((await freshA.listTools()).tools.length, 6);
-        assert.equal((await freshB.listTools()).tools.length, 6);
+        assert.equal((await freshA.listTools()).tools.length, BUILTIN_BRIDGE_TOOL_NAMES.size + 1);
+        assert.equal((await freshB.listTools()).tools.length, BUILTIN_BRIDGE_TOOL_NAMES.size + 1);
       } finally {
         await Promise.all([freshA.close(), freshB.close()]);
       }
@@ -833,7 +834,7 @@ describe("MCP bridge", () => {
       const client = await connectClient(bridgeB.url, await readToken(bridgeB.configDir));
       try {
         const listed = await client.listTools();
-        assert.equal(listed.tools.length, 5);
+        assert.equal(listed.tools.length, BUILTIN_BRIDGE_TOOL_NAMES.size);
       } finally {
         await client.close();
       }
@@ -958,7 +959,7 @@ describe("MCP bridge", () => {
     });
   });
 
-  it("bounds a large Pi tool result relayed to agy", async () => {
+  it("bounds a large Pi tool result relayed to agy and serves the rest as pages", async () => {
     await withIsolatedAgentDir(async () => {
       const dir = await mkdtemp(path.join(os.tmpdir(), "pi-agy-mcp-dir-"));
       const handle = await startBridge(dir);
@@ -978,14 +979,104 @@ describe("MCP bridge", () => {
         const huge = `HEAD-START${"h".repeat(100_000)}MIDDLE${"t".repeat(100_000)}TAIL-END`;
         assert.equal(handle.completePark(callId, { text: huge, isError: false }), true);
         const result = (await pending) as { content: Array<{ text: string }> };
-        const text = result.content[0]?.text ?? "";
-        assert.ok(
-          text.length <= MAX_BRIDGED_RESULT_CHARS,
-          `relayed ${text.length} chars, over the ${MAX_BRIDGED_RESULT_CHARS} bound`,
+        let page = result.content[0]?.text ?? "";
+        const pages: string[] = [page];
+        let guard = 0;
+        while (page.includes("bridge_read_result") && guard++ < 20) {
+          const match = /\{"handle":"([0-9a-f]+)","page":(\d+)\}/.exec(page);
+          assert.ok(match, "page note must name the handle and next page");
+          const next = (await client.callTool({
+            name: "bridge_read_result",
+            arguments: { handle: match[1], page: Number(match[2]) },
+          })) as { content: Array<{ text: string }>; isError?: boolean };
+          assert.equal(next.isError, undefined, "a page read must not be an error");
+          page = next.content[0]?.text ?? "";
+          pages.push(page);
+        }
+        for (const text of pages) {
+          assert.ok(
+            Buffer.byteLength(text, "utf8") <= MAX_INLINE_RESULT_BYTES,
+            `page is ${Buffer.byteLength(text, "utf8")} bytes, over the ${MAX_INLINE_RESULT_BYTES} inline bound`,
+          );
+        }
+        // Every page is bounded, page 1 carries the head, and the last page
+        // carries the tail from the 64k-char truncation of the original.
+        assert.ok(page.startsWith("TAIL-END") || page.includes("TAIL-END"), "the tail of the result must survive across pages");
+        assert.ok(pages[0]!.startsWith("HEAD-START"), "the head of the result must survive");
+        assert.ok(!pages[0]!.includes("TAIL-END"), "the first page should be bounded, not the whole result");
+        const delivered = pages.join("");
+        const omitted = /(Output truncated: \d+ chars omitted)/.exec(delivered);
+        assert.ok(omitted, "the retained result keeps the truncation marker for the 64k bound");
+        assert.equal(
+          omitted[0],
+          `Output truncated: ${huge.length - (MAX_BRIDGED_RESULT_CHARS - (omitted[0].length + 6))} chars omitted`,
         );
-        assert.match(text, /\(Output truncated: \d+ chars omitted\)/);
-        assert.ok(text.startsWith("HEAD-START"), "the head of the result must survive");
-        assert.ok(text.endsWith("TAIL-END"), "the tail of the result must survive");
+        // Out-of-range pages and unknown handles fail without running anything.
+        const outOfRange = (await client.callTool({
+          name: "bridge_read_result",
+          arguments: { handle: /\{"handle":"([0-9a-f]+)"/.exec(pages[0]!)![1], page: 999 },
+        })) as { isError?: boolean; content: Array<{ text: string }> };
+        assert.equal(outOfRange.isError, true);
+        assert.match(outOfRange.content[0]!.text, /out of range/);
+        const missing = (await client.callTool({
+          name: "bridge_read_result",
+          arguments: { handle: "deadbeef", page: 2 },
+        })) as { isError?: boolean; content: Array<{ text: string }> };
+        assert.equal(missing.isError, true);
+      } finally {
+        await client.close();
+      }
+    });
+  });
+
+  it("puts mid-tool messages on the first page of a paged result", async () => {
+    await withIsolatedAgentDir(async () => {
+      const handle = await startBridge(await mkdtemp(path.join(os.tmpdir(), "pi-agy-mcp-dir-")), { escalateAfterMs: 20 });
+      handle.setTools([{ name: "read", piName: "read", description: "Read", inputSchema: { type: "object" } }]);
+      let callId = "";
+      handle.setParkHandler((park) => { callId = park.callId; return true; });
+      const client = await connectClient(handle.url, await readToken(handle.configDir));
+      const textOf = (result: unknown) => (result as { content: Array<{ text: string }> }).content[0]!.text;
+      const messages = "\n\n[label]:\nSTEER";
+      try {
+        // Escalated, so the poll path delivers it.
+        assert.match(textOf(await client.callTool({ name: "read", arguments: {} })), /STILL RUNNING/);
+        handle.completePark(callId, { text: `HEAD${"é".repeat(12_000)}TAIL${messages}`, isError: false, messages });
+        const pages = [textOf(await client.callTool({ name: "bridge_poll_result", arguments: { callId } }))];
+        for (let next; (next = /\{"handle":"([0-9a-f]+)","page":(\d+)\}/.exec(pages.at(-1)!)); ) {
+          pages.push(textOf(await client.callTool({ name: "bridge_read_result", arguments: { handle: next[1], page: Number(next[2]) } })));
+        }
+        assert.ok(pages.length > 1);
+        assert.ok(pages[0]!.startsWith("[label]:\nSTEER\n\n[result of the tool call]:\nHEAD"));
+        const all = pages.map((page) => page.replace(/\n\n\[Pi tool result bytes [^\n]*$/, "")).join("");
+        assert.equal(all, `[label]:\nSTEER\n\n[result of the tool call]:\nHEAD${"é".repeat(12_000)}TAIL`, "nothing lost or repeated");
+      } finally {
+        await client.close();
+      }
+    });
+  });
+
+  it("delivers a result at the inline byte cap whole", async () => {
+    await withIsolatedAgentDir(async () => {
+      const dir = await mkdtemp(path.join(os.tmpdir(), "pi-agy-mcp-dir-"));
+      const handle = await startBridge(dir);
+      handle.setTools([
+        { name: "read", piName: "read", description: "Read a file", inputSchema: { type: "object" } },
+      ]);
+      let callId = "";
+      handle.setParkHandler((park) => {
+        callId = park.callId;
+        return true;
+      });
+      const client = await connectClient(handle.url, await readToken(handle.configDir));
+      try {
+        const pending = client.callTool({ name: "read", arguments: { path: "/tmp/boundary" } });
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        const exact = `END-${'m'.repeat(MAX_INLINE_RESULT_BYTES - 4)}`;
+        assert.equal(Buffer.byteLength(exact, "utf8"), MAX_INLINE_RESULT_BYTES);
+        assert.equal(handle.completePark(callId, { text: exact, isError: false }), true);
+        const result = (await pending) as { content: Array<{ text: string }> };
+        assert.equal(result.content[0]?.text, exact, "a result at the inline cap must arrive whole, unpaged");
       } finally {
         await client.close();
       }
@@ -1029,12 +1120,12 @@ describe("MCP bridge", () => {
     await withIsolatedAgentDir(async () => {
       const dir = await mkdtemp(path.join(os.tmpdir(), "pi-agy-mcp-dir-"));
       const handle = await startBridge(dir);
-      assert.equal(handle.describe().toolCount, 5);
+      assert.equal(handle.describe().toolCount, BUILTIN_BRIDGE_TOOL_NAMES.size);
       assert.equal(handle.describe().listening, true);
       handle.setTools([
         { name: "read", piName: "read", description: "Read", inputSchema: { type: "object" } },
       ]);
-      assert.equal(handle.describe().toolCount, 6);
+      assert.equal(handle.describe().toolCount, BUILTIN_BRIDGE_TOOL_NAMES.size + 1);
     });
   });
 

@@ -405,6 +405,38 @@ describe("stream parser", () => {
     ]);
   });
 
+  it("collects file and command evidence from DONE tool steps only", () => {
+    const steps = [
+      { step_type: "tool", state: "ACTIVE", tool_name: "write_to_file", tool_info: { parameters: { TargetFile: "/w/active.ts" } } },
+      { step_type: "tool", state: "DONE", tool_name: "write_to_file", tool_info: { parameters: { TargetFile: "/w/ok.ts" } } },
+      { step_type: "tool", state: "ERROR", tool_name: "write_file", tool_info: { parameters: { Path: "/w/denied.ts" } } },
+      { step_type: "tool", state: "DONE", tool_name: "replace_file_content", tool_info: { parameters: { Path: "rel/edit.ts" } } },
+      { step_type: "tool", state: "DONE", tool_name: "write_to_file", tool_info: { parameters: { TargetFile: "/w/ok.ts" } } },
+      { step_type: "tool", state: "DONE", tool_name: "run_command", tool_info: { parameters: { CommandLine: "printf ok" } } },
+      { step_type: "tool", state: "ERROR", tool_name: "run_command", tool_info: { parameters: { CommandLine: "false" } } },
+      { step_type: "agent_response", state: "DONE", tool_name: "write_to_file", tool_info: { parameters: { TargetFile: "/w/not-a-tool.ts" } } },
+    ];
+    let result: ReturnType<typeof accumulateRunResult> = { response: "" };
+    for (const step of steps) {
+      result = accumulateRunResult(parseStreamLine(JSON.stringify({ event: "step_update", step_update: step }))!, result);
+    }
+    assert.deepEqual(result.files_written, ["/w/ok.ts", "rel/edit.ts"]);
+    assert.deepEqual(result.commands_run, ["printf ok"]);
+  });
+
+  it("lets the last step on a path decide whether it should exist", () => {
+    const step = (tool_name: string, TargetFile: string) => JSON.stringify({
+      event: "step_update", step_update: { step_type: "tool", state: "DONE", tool_name, tool_info: { parameters: { TargetFile } } },
+    });
+    let result: ReturnType<typeof accumulateRunResult> = { response: "" };
+    for (const line of [
+      step("write_to_file", "temp.ts"), step("delete_file", "temp.ts"),
+      step("delete_file", "rewritten.ts"), step("write_to_file", "rewritten.ts"),
+    ]) result = accumulateRunResult(parseStreamLine(line)!, result);
+    assert.deepEqual(result.files_written, ["rewritten.ts"]);
+    assert.deepEqual(result.files_deleted, ["temp.ts"]);
+  });
+
   it("distinguishes an omitted denial count from an explicitly empty report", () => {
     const seed = { response: "" };
     const deniedText = "Permission denied. Matches user-configured deny rule.";

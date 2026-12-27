@@ -10,6 +10,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { Provider } from "@earendil-works/pi-ai";
+import { BUILTIN_BRIDGE_TOOL_NAMES } from "../extensions/lib/provider-tools.js";
 import { mock } from "node:test";
 
 interface FakeChild extends EventEmitter {
@@ -146,7 +147,11 @@ async function simulateAgyToolLoop(child: FakeChild, args: string[]): Promise<vo
   const clientA = await connectFixtureClient(configPath, "agy-contract-client-a");
   const listedA = await withinBudget(clientA.listTools(), "client A tools/list");
   observedLists.push(listedA.tools.map((tool) => tool.name));
-  assert.equal(listedA.tools.length, lean ? 7 : 6, "unexpected bridge catalog size");
+  assert.equal(
+    listedA.tools.length,
+    BUILTIN_BRIDGE_TOOL_NAMES.size + (lean ? 2 : 1),
+    "unexpected bridge catalog size",
+  );
   const dynamicA = listedA.tools.filter((tool) => tool.name === "diagnostic_marker");
   assert.equal(dynamicA.length, 1);
   assert.deepEqual(dynamicA[0]?.inputSchema, {
@@ -185,7 +190,7 @@ async function simulateAgyToolLoop(child: FakeChild, args: string[]): Promise<vo
   const dynamicB = listedB.tools.filter((tool) => tool.name === "diagnostic_marker");
   assert.equal(dynamicB.length, 1);
   assert.deepEqual(dynamicB[0]?.inputSchema, observedSchemas[0]);
-  assert.equal(listedB.tools.length, lean ? 7 : 6);
+  assert.equal(listedB.tools.length, BUILTIN_BRIDGE_TOOL_NAMES.size + (lean ? 2 : 1));
   await withinBudget(clientB.close(), "client B close");
   clients.delete(clientB);
 

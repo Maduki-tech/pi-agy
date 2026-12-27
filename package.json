@@ -53,7 +53,8 @@
     "test:portable": "node --import ./tests/resolve-hook.mjs --test tests/config-file.test.ts tests/provider-mcp-config.test.ts tests/provider-resume.test.ts tests/provider-quota.test.ts tests/model-schema.test.ts tests/stream.test.ts tests/corpus.test.ts tests/structured-output.test.ts tests/permissions.test.ts",
     "gate:portable": "npm run typecheck && npm run test:portable && npm run test:pack-consumer && npm run test:bridge-contract:all",
     "gate": "npm run typecheck && npm test && npm run test:pack-consumer && npm run test:bridge-contract:all",
-    "test:acp": "node --import ./tests/resolve-hook.mjs tests/live-acp.ts"
+    "test:acp": "node --import ./tests/resolve-hook.mjs tests/live-acp.ts",
+    "test:result-cap": "node --import ./tests/resolve-hook.mjs tests/live-result-cap.ts"
   },
   "files": [
     "LICENSE",

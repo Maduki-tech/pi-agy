@@ -187,6 +187,8 @@ export interface ProviderToolDelivery {
   callId: string;
   text: string;
   isError: boolean;
+  /** The end of `text` that is mid-tool messages, not the tool's own result. */
+  messages?: string;
 }
 
 /**
@@ -448,7 +450,9 @@ export function getProviderRunner(dir: string, sessionId?: string): ProviderTurn
       try {
         const finished = owned.driver!.finishedWhileSuspended;
         for (const delivery of deliveries) {
-          const accepted = bridge.completePark(delivery.callId, { text: delivery.text, isError: delivery.isError });
+          const accepted = bridge.completePark(delivery.callId, {
+            text: delivery.text, isError: delivery.isError, messages: delivery.messages,
+          });
           if (finished || !accepted) owned.missed.add(delivery.callId);
         }
         const end = await owned.driver!.continueTurn({
@@ -1029,15 +1033,15 @@ const MIN_RESULT_CHARS_WITH_MESSAGES = 8_000;
  * Pi gives extension messages and shell output the user role too, so the label
  * must not claim that the user wrote them.
  */
-function appendMidToolMessages(result: string, messages: string[]): string {
-  if (messages.length === 0) return result;
+function appendMidToolMessages(result: string, messages: string[]): { text: string; messages?: string } {
+  if (messages.length === 0) return { text: result };
   const added = truncate(
     messages.map((text) =>
       `\n\n[message added to the conversation while this tool ran; it may be from the user or an extension]:\n${text}`,
     ).join(""),
     MAX_BRIDGED_RESULT_CHARS - MIN_RESULT_CHARS_WITH_MESSAGES,
   );
-  return truncate(result, MAX_BRIDGED_RESULT_CHARS - added.length) + added;
+  return { text: truncate(result, MAX_BRIDGED_RESULT_CHARS - added.length) + added, messages: added };
 }
 
 /** A user-role message sent to agy inside a tool delivery. */
@@ -1344,11 +1348,11 @@ export function createAgyStreamSimple(
           const steerImages = await stageImages(collectImageBlocks(steers), dir);
           resumeCleanups.push(steerImages.cleanup);
           const carrier = deliveries[deliveries.length - 1];
-          carrier.text = appendMidToolMessages(carrier.text, steers.map((steer) =>
+          Object.assign(carrier, appendMidToolMessages(carrier.text, steers.map((steer) =>
             textOfContent(steer.content, (block) => {
               const file = steerImages.paths.get(block);
               return file && `[attached image saved at ${file} — open it with your file tools to view it]`;
-            }).trim()));
+            }).trim())));
           const conversational = messages.filter((message) => message.role !== "system");
           midToolMessages.push(...steers.map((steer) => ({
             callId: carrier.callId,

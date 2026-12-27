@@ -693,7 +693,7 @@ describe("shared executor", () => {
     const raw =
       JSON.stringify({ event: "result", result: { response: "plan complete", status: "SUCCESS" } }) +
       "\n";
-    await withFakeAgy(raw, async () => {
+    await withFakeAgy(raw, async (bin) => {
       resetPreflightCache();
       const progress: string[] = [];
       const result = await executeAgyTask(
@@ -715,6 +715,132 @@ describe("shared executor", () => {
       assert.equal(result.details.model, "flash-low");
       assert.equal(result.details.verify_cmd, null);
       assert.ok(progress.some((message) => message.includes("SUCCESS")));
+      assert.equal((await readFile(path.join(bin, "env"), "utf8")).trim(), "true");
+    });
+  });
+
+  it("runs an explicitly configured agy binary even when PATH has none", async () => {
+    const raw =
+      JSON.stringify({ event: "result", result: { response: "override works", status: "SUCCESS" } }) +
+      "\n";
+    await withFakeAgy(raw, async (bin) => {
+      resetPreflightCache();
+      const previousPath = process.env.PATH;
+      const previousBinary = process.env.AGY_BINARY;
+      try {
+        process.env.AGY_BINARY = path.join(bin, "agy");
+        process.env.PATH = "/usr/bin:/bin";
+        const result = await executeAgyTask(
+          {
+            prompt: "inspect the project",
+            model: "flash-low",
+            mode: "plan",
+            dir: process.cwd(),
+            timeout_ms: 60_000,
+            new_session: true,
+            stream: true,
+          },
+          undefined,
+        );
+        assert.equal(result.text, "override works");
+      } finally {
+        process.env.PATH = previousPath;
+        if (previousBinary === undefined) delete process.env.AGY_BINARY;
+        else process.env.AGY_BINARY = previousBinary;
+      }
+    });
+  });
+
+  it("warns about a reported deletion only when the file is still there", async () => {
+    const workspace = await mkdtemp(path.join(os.tmpdir(), "pi-agy-delete-evidence-"));
+    await writeFile(path.join(workspace, "kept.txt"), "still here");
+    const run = async (file: string) => {
+      const raw = [
+        { event: "step_update", step_update: { step_type: "tool", state: "DONE", tool_name: "delete_file", tool_info: { parameters: { TargetFile: file } } } },
+        { event: "result", result: { response: "done", status: "SUCCESS" } },
+      ].map((entry) => JSON.stringify(entry)).join("\n") + "\n";
+      return withFakeAgy(raw, async () => {
+        resetPreflightCache();
+        return executeAgyTask(
+          { prompt: "delete it", model: "flash-low", mode: "plan", dir: workspace, timeout_ms: 60_000, new_session: true, stream: true },
+          undefined,
+        );
+      });
+    };
+    const deleted = await run("gone.txt");
+    assert.equal(deleted.text, "done");
+    assert.equal(deleted.details.files_missing, undefined);
+    const kept = await run("kept.txt");
+    assert.match(kept.text, /1 file\(s\) the agent reported deleting still exist on disk:\n- kept\.txt/);
+    assert.deepEqual(kept.details.files_not_deleted, ["kept.txt"]);
+  });
+
+  it("verifies claimed files on disk and warns about missing ones", async () => {
+    const workspace = await mkdtemp(path.join(os.tmpdir(), "pi-agy-evidence-"));
+    await writeFile(path.join(workspace, "present.txt"), "written");
+    const raw =
+      [
+        {
+          event: "step_update",
+          step_update: {
+            step_type: "tool",
+            state: "DONE",
+            tool_name: "write_to_file",
+            tool_info: { parameters: { TargetFile: "present.txt" } },
+          },
+        },
+        {
+          event: "step_update",
+          step_update: {
+            step_type: "tool",
+            state: "DONE",
+            tool_name: "write_to_file",
+            tool_info: { parameters: { TargetFile: "missing.txt" } },
+          },
+        },
+        {
+          event: "step_update",
+          step_update: {
+            step_type: "tool",
+            state: "ERROR",
+            tool_name: "write_file",
+            tool_info: { parameters: { Path: "denied.txt" } },
+          },
+        },
+        {
+          event: "step_update",
+          step_update: {
+            step_type: "tool",
+            state: "DONE",
+            tool_name: "run_command",
+            tool_info: { parameters: { CommandLine: "echo evidence" } },
+          },
+        },
+        { event: "result", result: { response: "done", status: "SUCCESS" } },
+      ]
+        .map((entry) => JSON.stringify(entry))
+        .join("\n") + "\n";
+    await withFakeAgy(raw, async () => {
+      resetPreflightCache();
+      const result = await executeAgyTask(
+        {
+          prompt: "write the files",
+          model: "flash-low",
+          mode: "plan",
+          dir: workspace,
+          timeout_ms: 60_000,
+          new_session: true,
+          stream: true,
+        },
+        undefined,
+      );
+      assert.deepEqual(result.details.files_verified, ["present.txt"]);
+      assert.deepEqual(result.details.files_missing, ["missing.txt"]);
+      assert.deepEqual(result.details.commands_run, ["echo evidence"]);
+      assert.match(result.text, /## agy evidence warning/);
+      assert.match(result.text, /1 file\(s\) the agent reported writing do not exist on disk/);
+      assert.match(result.text, /- missing\.txt/);
+      assert.ok(!result.text.includes("denied.txt"), "an ERROR step must not count as evidence");
     });
   });
 
