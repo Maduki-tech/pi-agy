@@ -1,11 +1,14 @@
-# pi-agy
+![pi-agy: Google Antigravity models in Pi over the official agy CLI](https://raw.githubusercontent.com/huaxel/pi-agy/main/assets/banner.svg)
 
-**Use your Google Antigravity models, including Gemini and Claude, inside [Pi](https://pi.dev). No API key needed.**
+# pi-agy
 
 [![npm version](https://img.shields.io/npm/v/@juanbenjumea/pi-agy)](https://www.npmjs.com/package/@juanbenjumea/pi-agy)
 [![npm downloads](https://img.shields.io/npm/dm/@juanbenjumea/pi-agy)](https://www.npmjs.com/package/@juanbenjumea/pi-agy)
+[![license](https://img.shields.io/npm/l/@juanbenjumea/pi-agy)](LICENSE)
 
-pi-agy connects Pi to `agy`, Google's official Antigravity command-line tool, using the account you're already signed in to. You can use it in two ways:
+**Google Antigravity models — Gemini 4 and Claude — inside [Pi](https://pi.dev). Official `agy` CLI, your existing sign-in, no API key.**
+
+`pi-agy` connects Pi to `agy`, Google's official Antigravity command-line tool, using the account you're already signed in to. You can use it in two ways:
 
 | | Chat with a model | Delegate a task |
 | --- | --- | --- |
@@ -14,9 +17,17 @@ pi-agy connects Pi to `agy`, Google's official Antigravity command-line tool, us
 | **Tools used** | Pi's tools for edits and commands; agy can still read files itself | agy's own tools |
 | **Before changes** | Follows your Pi setup; Pi doesn't ask by default | `accept-edits` asks once, then runs without further prompts |
 
-![pi-agy models in Pi's /model picker](https://raw.githubusercontent.com/huaxel/pi-agy/main/assets/model-picker.png)
+## Why pi-agy
 
-## Quick start
+- **Official CLI only.** Sign-in and model requests go through your installed `agy`. No third-party OAuth client, no spoofed wire headers, no copied credentials.
+- **Pi's tools, native cards.** While chatting, the model can call the tools active in your Pi session through a localhost MCP bridge, so edits, commands, hooks and permissions stay in Pi. If the bridge cannot run, the turn stops before agy starts instead of silently falling back to agy's own shell.
+- **Two engines, one install.** `stream-json` (default) keeps a warm agy process between turns; `acp` speaks the Agent Client Protocol through `agy acp`. Switch with `/agy engine`; each engine keeps its own conversations.
+- **More than chat.** `/agy` and `agy_execute` delegate self-contained tasks, including background runs, `json_schema` output, continued conversations, custom agents, and `/agy usage` quota checks.
+- **Handles the sharp edges.** Long tool results are paged instead of linked to files the model will not open. Resumed turns reuse workspace-stable directories so the prompt cache survives. Delegated runs warn about missing writes or leftover uncommitted changes.
+
+**Compliance and privacy:** `pi-agy` does not implement Google login, does not store tokens in Pi's `auth.json`, and sends requests only through `agy`. Review Google's Antigravity terms for your use. This project is not affiliated with or endorsed by Google.
+
+## Install
 
 You need Pi on Node.js 22.19.0 or newer.
 
@@ -28,7 +39,7 @@ You need Pi on Node.js 22.19.0 or newer.
 
    On Windows, use PowerShell: `irm https://antigravity.google/cli/install.ps1 | iex`
 
-2. Install pi-agy:
+2. Install the extension:
 
    ```bash
    pi install npm:@juanbenjumea/pi-agy
@@ -41,6 +52,8 @@ You need Pi on Node.js 22.19.0 or newer.
 If something doesn't work, run `/agy doctor`.
 
 Install only one Antigravity extension at a time. Another package that registers `antigravity/*` models or the `/agy` command will conflict with this one.
+
+![pi-agy models in Pi's /model picker](https://raw.githubusercontent.com/huaxel/pi-agy/main/assets/model-picker.png)
 
 ## Chat with a model
 

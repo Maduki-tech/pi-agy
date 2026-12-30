@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" role="img" aria-label="pi-agy: Google Antigravity models in Pi over the official agy CLI">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1020"/>
+      <stop offset="0.55" stop-color="#111a35"/>
+      <stop offset="1" stop-color="#0d2a33"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#6ea8fe"/>
+      <stop offset="0.55" stop-color="#7ef0c4"/>
+      <stop offset="1" stop-color="#f3d37a"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#5b8cff" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#5b8cff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#35d0a0" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#35d0a0" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1200" height="300" fill="url(#bg)"/>
+  <circle cx="1010" cy="40" r="240" fill="url(#glowA)"/>
+  <circle cx="150" cy="290" r="260" fill="url(#glowB)"/>
+  <rect x="0" y="0" width="1200" height="6" fill="url(#accent)"/>
+  <g font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <text x="72" y="118" fill="#ffffff" font-size="58" font-weight="750" letter-spacing="-1.5">pi-agy</text>
+    <rect x="72" y="138" width="118" height="5" rx="2.5" fill="url(#accent)"/>
+    <text x="72" y="186" fill="#c9d6ee" font-size="25">Google Antigravity models in Pi over the official agy CLI</text>
+    <g font-size="17" font-weight="600">
+      <rect x="72" y="216" width="128" height="38" rx="19" fill="#ffffff" fill-opacity="0.08" stroke="#7ef0c4" stroke-opacity="0.45"/>
+      <text x="136" y="241" fill="#c8f7e6" text-anchor="middle">ACP + stream-json</text>
+      <rect x="214" y="216" width="146" height="38" rx="19" fill="#ffffff" fill-opacity="0.08" stroke="#6ea8fe" stroke-opacity="0.45"/>
+      <text x="287" y="241" fill="#cfe0ff" text-anchor="middle">Pi tool bridge</text>
+      <rect x="374" y="216" width="180" height="38" rx="19" fill="#ffffff" fill-opacity="0.08" stroke="#f3d37a" stroke-opacity="0.45"/>
+      <text x="464" y="241" fill="#f9ebbe" text-anchor="middle">Background delegation</text>
+    </g>
+    <text x="1128" y="58" fill="#93a4c7" font-size="17" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">no API key · existing sign-in</text>
+    <text x="1128" y="264" fill="#93a4c7" font-size="16" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">pi install npm:@juanbenjumea/pi-agy</text>
+  </g>
+</svg>

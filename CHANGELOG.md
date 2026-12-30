@@ -5,6 +5,10 @@ reasoning belong in the commit body. Group by release only; themed subsections a
 for releases big enough to need them.
 -->
 
+## 0.12.3
+
+- README rewritten around the official-CLI guarantee, Pi tool bridge, two engines, delegation and safety checks, with compliance and privacy stated up front.
+
 ## 0.12.2
 
 - Use `@juanbenjumea/pi-agent-runtime` 0.5.0 for the loopback MCP transport, bridge server, input budget, bridge tool projection, and text fingerprint instead of bundling local copies.
