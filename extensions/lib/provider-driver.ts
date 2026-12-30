@@ -194,6 +194,8 @@ interface ActiveTurn {
   runResult: AgyRunResult;
   /** Most recent validated single-step agent_response usage seen in the current phase. */
   lastStepUsage?: NormalizedProviderUsage;
+  /** Usage already reported to Pi for parked phases of this turn. */
+  reportedUsage: NormalizedProviderUsage;
   /** Process outcome is final; pendingTerminal may still own continuation delivery. */
   settled: boolean;
   /** Suspended mid-turn on a parked bridge call: child alive, timers off. */
@@ -212,6 +214,53 @@ interface ActiveTurn {
   suspendedTimer?: NodeJS.Timeout;
   onAbort?: () => void;
   writeError?: string;
+}
+
+function addNormalizedUsage(
+  left: NormalizedProviderUsage,
+  right: NormalizedProviderUsage,
+): NormalizedProviderUsage {
+  const reasoning =
+    left.reasoning !== undefined || right.reasoning !== undefined
+      ? (left.reasoning ?? 0) + (right.reasoning ?? 0)
+      : undefined;
+  const input = left.input + right.input;
+  const output = left.output + right.output;
+  const cacheRead = left.cacheRead + right.cacheRead;
+  const cacheWrite = left.cacheWrite + right.cacheWrite;
+  return {
+    input,
+    output,
+    cacheRead,
+    cacheWrite,
+    ...(reasoning === undefined ? {} : { reasoning }),
+    totalTokens: input + output + cacheRead + cacheWrite,
+  };
+}
+
+function subtractNormalizedUsage(
+  total: NormalizedProviderUsage | undefined,
+  reported: NormalizedProviderUsage,
+): NormalizedProviderUsage | undefined {
+  if (!total) return undefined;
+  const input = total.input - reported.input;
+  const output = total.output - reported.output;
+  const cacheRead = total.cacheRead - reported.cacheRead;
+  const cacheWrite = total.cacheWrite - reported.cacheWrite;
+  if (input < 0 || output < 0 || cacheRead < 0 || cacheWrite < 0) return undefined;
+  let reasoning = total.reasoning;
+  if (reasoning !== undefined && reported.reasoning !== undefined) {
+    reasoning -= reported.reasoning;
+    if (reasoning < 0) reasoning = undefined;
+  }
+  return {
+    input,
+    output,
+    cacheRead,
+    cacheWrite,
+    ...(reasoning === undefined ? {} : { reasoning }),
+    totalTokens: input + output + cacheRead + cacheWrite,
+  };
 }
 
 function profileKey(profile: ProviderDriverProfile): string {
@@ -398,6 +447,11 @@ export class AgyProviderDriver {
     const phase = turn.phase;
     turn.phase = undefined;
     const usage = turn.lastStepUsage;
+    // The parked phase has reported this usage; clear it so a terminal result
+    // arriving while suspended cannot report the same phase twice, and record
+    // it so the final cumulative diff excludes what Pi already received.
+    turn.lastStepUsage = undefined;
+    if (usage) turn.reportedUsage = addNormalizedUsage(turn.reportedUsage, usage);
     phase.resolve({ kind: "parked", park: parks[0], parks, ...(usage ? { usage } : {}) });
   }
 
@@ -913,7 +967,10 @@ export class AgyProviderDriver {
     const validatedUsage = validateAgyUsage(result.usage);
     if (validatedUsage) {
       if (!usage && this.usageBaseline) {
-        usage = diffAgyUsage(validatedUsage, this.usageBaseline);
+        usage = subtractNormalizedUsage(
+          diffAgyUsage(validatedUsage, this.usageBaseline),
+          turn.reportedUsage,
+        );
       }
       this.usageBaseline = validatedUsage;
       this.rememberUsageBaseline(result.conversation_id, validatedUsage);
@@ -1062,6 +1119,7 @@ export class AgyProviderDriver {
         activity: [],
         seenActivity: new Set<string>(),
         runResult: { response: "" },
+        reportedUsage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
         settled: false,
         suspended: false,
         pendingParks: [],

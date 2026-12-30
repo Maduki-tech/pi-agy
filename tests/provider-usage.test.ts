@@ -473,6 +473,61 @@ describe("provider driver cumulative usage accounting", () => {
       }
     });
   });
+
+  it("does not charge a parked phase's usage again when the resumed phase has no step usage", async () => {
+    await withTimingFakeAgy({ onSpawn: (_args, child) => { Object.assign(child, { stdin: new PassThrough() }); } }, async (children) => {
+      const driver = new AgyProviderDriver({ parkBatchMs: 0 });
+      try {
+        const t1 = driver.turn(profile, { prompt: "inspect file", signal: new AbortController().signal, timeoutMs: 2000 });
+        await Promise.resolve();
+        const child = [...children][0];
+        child.stdout.write(JSON.stringify({
+          event: "step_update",
+          step_update: {
+            conversation_id: "c-park-delta",
+            step_index: 1,
+            state: "DONE",
+            step_type: "agent_response",
+            usage: { input_tokens: 12000, output_tokens: 60, thinking_tokens: 30, cache_read_tokens: 0, total_tokens: 12060 },
+          },
+        }) + "\n");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        assert.equal(driver.notifyPark({ callId: "p1", toolName: "read", args: { path: "package.json" } }), true);
+        const parked = await awaitWithWatchdog(t1, "parked phase");
+        assert.equal(parked.kind, "parked");
+        if (parked.kind === "parked") {
+          assert.equal(parked.usage?.totalTokens, 12060);
+        }
+
+        const resumed = driver.continueTurn({ signal: new AbortController().signal, timeoutMs: 2000 });
+        // Terminal cumulative usage includes the parked phase; no new
+        // agent_response step usage arrives for the resumed phase.
+        child.stdout.write(JSON.stringify({
+          event: "result",
+          result: {
+            status: "SUCCESS",
+            response: "done",
+            conversation_id: "c-park-delta",
+            usage: { input_tokens: 14500, output_tokens: 72, thinking_tokens: 34, cache_read_tokens: 11000, total_tokens: 14572 },
+          },
+        }) + "\n");
+        const final = await awaitWithWatchdog(resumed, "resumed done");
+        assert.equal(final.kind, "done");
+        if (final.kind === "done") {
+          assert.deepEqual(final.outcome.usage, {
+            input: 2500,
+            output: 12,
+            cacheRead: 11000,
+            cacheWrite: 0,
+            reasoning: 4,
+            totalTokens: 13512,
+          });
+        }
+      } finally {
+        await driver.close();
+      }
+    });
+  });
 });
 
 describe("provider streamSimple usage phase accounting", () => {
