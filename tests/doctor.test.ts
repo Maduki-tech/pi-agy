@@ -111,6 +111,23 @@ describe("agy doctor", () => {
     }, 0, 0, "", "", doctorUsage, 0, liveRoster);
   });
 
+  it("warns when a known model id names an unsupported thinking level", async () => {
+    const cwd = await mkdtemp(path.join(os.tmpdir(), "pi-agy-doctor-model-tier-"));
+    const scopes = [
+      "antigravity/gemini-4-neon:max",
+      "antigravity/gemini-pro-orchestrator-argon:high",
+      "antigravity/gemini-4-neon:high",
+    ];
+    await withFakeAgy("", async (bin) => {
+      await writeUserModelScopes(bin, scopes);
+      const report = await runAgyDoctor(cwd);
+      const check = report.checks.find(({ name }) => name === "User enabledModels");
+      assert.equal(check?.status, "warn");
+      assert.match(check?.detail ?? "", /antigravity\/gemini-4-neon:max: unsupported thinking level 'max' \(available: low, high\)/);
+      assert.match(check?.detail ?? "", /antigravity\/gemini-pro-orchestrator-argon:high: this model does not offer a thinking-level override/);
+    }, 0, 0, "", "", doctorUsage, 0, liveRoster);
+  });
+
   for (const [label, raw, failure] of [
     ["failed discovery with partial stdout", liveRoster, "temporarily unavailable"],
     ["empty discovery", "", ""],

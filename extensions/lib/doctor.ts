@@ -192,8 +192,10 @@ async function userModelScopeCheck(raw: string | undefined, signal?: AbortSignal
   if (!live.length) return { name: MODEL_SCOPE_CHECK, status: "info", detail: "not checked: live agy catalog unavailable" };
 
   const ids = new Set(live.map((entry) => entry.id));
+  const effortsById = new Map<string, string[]>();
   const tiers = new Map<string, { id: string; effort: string }>();
   for (const entry of live) {
+    if (entry.efforts?.length) effortsById.set(entry.id, entry.efforts);
     for (const effort of entry.efforts ?? []) {
       const slug = `${entry.full}-${effort}`.toLowerCase();
       const target = { id: entry.id, effort };
@@ -204,8 +206,16 @@ async function userModelScopeCheck(raw: string | undefined, signal?: AbortSignal
   const issues: string[] = [];
   for (const ref of refs) {
     const [id, override] = ref.split(":");
-    if (ids.has(id)) continue;
     const reference = `${AGY_PROVIDER_ID}/${ref}`;
+    if (ids.has(id)) {
+      if (!override) continue;
+      const supported = effortsById.get(id);
+      if (supported?.includes(override)) continue;
+      issues.push(supported
+        ? `${reference}: unsupported thinking level '${override}' (available: ${supported.join(", ")})`
+        : `${reference}: this model does not offer a thinking-level override`);
+      continue;
+    }
     const tier = tiers.get(id);
     issues.push(tier
       ? `${reference}: use ${AGY_PROVIDER_ID}/${tier.id}:${override ?? tier.effort}`
