@@ -853,6 +853,45 @@ describe("background tools", () => {
     });
   });
 
+  it("session_shutdown without a session id does not cancel another session's tasks", async () => {
+    const { default: piAgyExtension } = await import("../extensions/index.js");
+    const handlers = new Map<string, Array<(...args: any[]) => unknown>>();
+    piAgyExtension({
+      registerTool: () => undefined,
+      registerCommand: () => undefined,
+      registerProvider: () => undefined,
+      on: (event: string, fn: (...args: any[]) => unknown) => {
+        handlers.set(event, [...(handlers.get(event) ?? []), fn]);
+      },
+    } as unknown as ExtensionAPI);
+    const runner = getBackgroundRunner();
+    const dir = await tempDir("pi-agy-bg-unscoped-shutdown-");
+    const gate = deferred<{ text: string }>();
+    const handle = runner.start({
+      dir,
+      sessionId: "parent-session",
+      summary: "parent work",
+      timeoutMs: 60_000,
+      run: ({ signal }) => {
+        signal.addEventListener("abort", () => gate.reject(new Error("aborted")), { once: true });
+        return gate.promise;
+      },
+    });
+    try {
+      const ctx = {
+        hasUI: false,
+        ui: { setStatus: () => undefined, notify: () => undefined },
+        modelRegistry: { refresh: async () => ({ errors: new Map() }) },
+      };
+      for (const fn of handlers.get("session_shutdown") ?? []) await fn({}, ctx);
+      assert.equal(runner.get(handle)?.state, "running");
+    } finally {
+      gate.resolve({ text: "done" });
+      await settle();
+      await runner.shutdown();
+    }
+  });
+
   it("keeps the parent background footer active when a child session shuts down and scopes it to the UI session", async () => {
     const { default: piAgyExtension } = await import("../extensions/index.js");
     const makeSession = () => {

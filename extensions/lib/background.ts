@@ -341,6 +341,20 @@ export class BackgroundTaskRunner {
   }
 
   /**
+   * Explicit scoped shutdown for one owning Pi session. Use this instead of
+   * `shutdown(undefined)`, which means "every task" and would reach other
+   * sessions in the same process.
+   */
+  async shutdownSession(sessionId: string): Promise<void> {
+    await this.shutdownTasks(sessionId);
+  }
+
+  /** Cancel and prune every task regardless of owner (process teardown). */
+  async shutdownAll(): Promise<void> {
+    await this.shutdownTasks(undefined);
+  }
+
+  /**
    * Abort running tasks (session shutdown), wait for settlement (bounded),
    * and drop the ending session's records so finished/cancelled tasks cannot
    * leak once their owning session is gone.
@@ -350,9 +364,14 @@ export class BackgroundTaskRunner {
    * session's teardown must not reach a parent's detached runs. Tasks without
    * an owning session survive a scoped shutdown (their owner is unknown, and
    * a no-id shutdown still catches them). Without an id, every task is
-   * cancelled and pruned.
+   * cancelled and pruned. Prefer `shutdownSession` or `shutdownAll` so absence
+   * cannot widen the scope.
    */
   async shutdown(sessionId?: string): Promise<void> {
+    await this.shutdownTasks(sessionId);
+  }
+
+  private async shutdownTasks(sessionId?: string): Promise<void> {
     const matching: TaskRecord[] = [];
     const pending: Array<Promise<void>> = [];
     for (const record of this.tasks.values()) {

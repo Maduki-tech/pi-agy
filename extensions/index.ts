@@ -296,13 +296,18 @@ export default function piAgyExtension(pi: ExtensionAPI) {
   // state, so a child's teardown must not cancel a parent's runs.
   try {
     pi.on?.("session_shutdown", async (_event, ctx) => {
+      // Without a session id there is no scope to shut down: passing
+      // undefined to the background runner means "all tasks" and would cancel
+      // other sessions' runs. Leave them alone rather than widening authority.
+      const sessionId = ctx?.sessionManager?.getSessionId();
+      if (sessionId === undefined) return;
       try {
-        await closeProviderSession(ctx?.sessionManager?.getSessionId());
+        await closeProviderSession(sessionId);
       } catch {
         // Shutdown disposal is best effort; turns still work without it.
       }
       try {
-        await getBackgroundRunner().shutdown(ctx?.sessionManager?.getSessionId());
+        await getBackgroundRunner().shutdownSession(sessionId);
       } catch {
         // Best effort; the OS reaps anything left.
       }
