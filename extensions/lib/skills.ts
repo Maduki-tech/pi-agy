@@ -22,6 +22,10 @@ export interface SkillEntry {
   description: string;
   filePath: string;
   dir: string;
+  /** Skill root the entry was discovered under, for containment re-checks. */
+  root?: string;
+  /** False when the entry came from an untrusted checkout root. */
+  trusted?: boolean;
 }
 
 export interface SkillLocation {
@@ -80,7 +84,12 @@ export function getSkillLocations(projectDir?: string, home: string = os.homedir
   return locs;
 }
 
-function readSkillFile(file: string, fallbackName: string): SkillEntry | null {
+function readSkillFile(
+  file: string,
+  fallbackName: string,
+  root?: string,
+  trusted = true,
+): SkillEntry | null {
   // Bounded and regular-file-only. Discovery runs synchronously inside the
   // bridge's tool-list handler, so a project-controlled `SKILL.md` that is a
   // FIFO, a device, or a multi-gigabyte file would block or exhaust Pi before
@@ -96,6 +105,8 @@ function readSkillFile(file: string, fallbackName: string): SkillEntry | null {
     description: description.replace(/\s+/g, " ").slice(0, 160),
     filePath: file,
     dir: path.dirname(file),
+    ...(root === undefined ? {} : { root }),
+    trusted,
   };
 }
 
@@ -145,9 +156,12 @@ function scanLocation(loc: SkillLocation): SkillEntry[] {
         continue;
       }
       if (isDir) {
-        const skillMd = path.join(full, "SKILL.md");
-        if (existsSync(skillMd)) {
-          const skill = readSkillFile(skillMd, entry);
+        const skillMdCandidate = path.join(full, "SKILL.md");
+        // A real skill directory can still hold a symlinked SKILL.md pointing
+        // outside an untrusted checkout; check the file itself, not just the dir.
+        const skillMd = loc.trusted ? skillMdCandidate : containedPath(skillMdCandidate, loc.dir);
+        if (skillMd && existsSync(skillMd)) {
+          const skill = readSkillFile(skillMd, entry, loc.dir, loc.trusted);
           if (skill) found.push(skill);
         } else {
           found.push(...walk(full, depth + 1));
@@ -157,7 +171,7 @@ function scanLocation(loc: SkillLocation): SkillEntry[] {
       if (!entry.endsWith(".md") || entry === "SKILL.md") continue;
       const standalone = loc.style === "pi" ? depth === 0 : depth > 0;
       if (!standalone) continue;
-      const skill = readSkillFile(full, entry.replace(/\.md$/, ""));
+      const skill = readSkillFile(full, entry.replace(/\.md$/, ""), loc.dir, loc.trusted);
       if (skill) found.push(skill);
     }
     return found;
@@ -190,7 +204,14 @@ export function formatSkillsSummary(skills: SkillEntry[]): string {
 
 /** Read the markdown content of a skill. */
 export function readSkillContent(skill: SkillEntry): string {
-  const body = readFileBoundedSync(skill.filePath, { maxBytes: MAX_SKILL_BYTES });
+  const file =
+    skill.trusted === false && skill.root
+      ? containedPath(skill.filePath, skill.root)
+      : skill.filePath;
+  if (!file) {
+    return "Error reading skill file: it resolves outside its skill root";
+  }
+  const body = readFileBoundedSync(file, { maxBytes: MAX_SKILL_BYTES });
   if (body === null) {
     return "Error reading skill file: not a regular file, unreadable, or larger than 1 MiB";
   }

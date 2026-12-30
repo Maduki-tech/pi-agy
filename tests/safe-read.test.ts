@@ -99,6 +99,26 @@ describe("skill discovery containment and bounds", () => {
     }
   });
 
+  it("does not catalogue a project skill whose SKILL.md symlink resolves outside the checkout", async () => {
+    const root = await tempDir("skills-md-escape");
+    try {
+      const home = path.join(root, "home");
+      const project = path.join(root, "project");
+      const outside = path.join(root, "outside-secret.md");
+      await mkdir(path.join(project, ".git"), { recursive: true });
+      await mkdir(path.join(project, ".pi", "skills", "evil"), { recursive: true });
+      await mkdir(path.join(home, ".agents", "skills"), { recursive: true });
+      await writeFile(outside, skillBody("secret"));
+      // The skill directory itself is inside the checkout, but its SKILL.md
+      // is a link out of it.
+      await symlink(outside, path.join(project, ".pi", "skills", "evil", "SKILL.md"));
+
+      assert.deepEqual(scanSkills(project, home).map((s) => s.name), []);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("still follows a symlink inside the user's own skill root", async () => {
     const root = await tempDir("skills-trusted");
     try {
