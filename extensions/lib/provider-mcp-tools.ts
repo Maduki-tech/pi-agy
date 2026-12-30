@@ -6,7 +6,7 @@ import { loadProviderCatalogCache } from "./provider-catalog-store.js";
 import { FALLBACK_PROVIDER_MODELS, parseProviderCatalog, type AgyProviderModelEntry } from "./provider-models.js";
 import { READ_ONLY_BRIDGE_TOOL_NAMES } from "./provider-tools.js";
 import { getHistory } from "./sessions.js";
-import { ACTIVATE_SKILL_TOOL_NAME, formatSkillsSummary, readSkillContent, scanSkills } from "./skills.js";
+import { ACTIVATE_SKILL_TOOL_NAME, formatSkillsSummary, readSkillContent, scanSkills, type SkillEntry } from "./skills.js";
 import { runPreflightCommand } from "./spawn.js";
 
 /**
@@ -79,9 +79,18 @@ interface ReadOnlyTool {
   call: ToolHandler;
 }
 
-/** Each bridge owns its catalog cache; identical probes still share the process-wide cap. */
+const SKILL_CACHE_TTL_MS = 60_000;
+
+/** Each bridge owns its catalog and skill caches; identical probes still share the process-wide cap. */
 export function createReadOnlyBridgeTools(dir: string) {
   let catalogCache: CatalogCache | undefined;
+  let skillCache: { at: number; skills: SkillEntry[] } | undefined;
+  const currentSkills = (): SkillEntry[] => {
+    if (!skillCache || Date.now() - skillCache.at >= SKILL_CACHE_TTL_MS) {
+      skillCache = { at: Date.now(), skills: scanSkills(dir) };
+    }
+    return skillCache.skills;
+  };
   const tools: Record<ReadOnlyToolName, ReadOnlyTool> = {
     "agy_sessions_list": {
       description:
@@ -155,7 +164,7 @@ export function createReadOnlyBridgeTools(dir: string) {
       },
     },
     [ACTIVATE_SKILL_TOOL_NAME]: {
-      description: () => `Activate a Pi Agent Skill to read its full instructions (SKILL.md). Available skills:\n${formatSkillsSummary(scanSkills(dir))}`,
+      description: () => `Activate a Pi Agent Skill to read its full instructions (SKILL.md). Available skills:\n${formatSkillsSummary(currentSkills())}`,
       inputSchema: {
         type: "object",
         properties: {
@@ -171,7 +180,7 @@ export function createReadOnlyBridgeTools(dir: string) {
         if (!skillName) {
           return toolText("Error: skill 'name' argument is required.", true);
         }
-        const skills = scanSkills(dir);
+        const skills = currentSkills();
         const found = skills.find((s) => s.name === skillName);
         if (!found) {
           return toolText(`Unknown skill: "${skillName}". Available skills:\n${formatSkillsSummary(skills)}`, true);
