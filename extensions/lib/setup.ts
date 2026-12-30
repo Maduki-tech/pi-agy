@@ -417,18 +417,22 @@ export function createAgySetup(overrides: Partial<AgySetupProbes> = {}) {
       message:
         "agy owns the sign-in: it opens the browser and completes the exchange itself. If no browser opens, run `agy` in another terminal — this picks the sign-in up automatically.",
     });
-    const final = await waitForSignIn({
-      cwd: options.cwd,
-      signal,
-      timeoutMs: options.timeoutMs,
-      onProgress: (elapsedMs) =>
-        interaction.notify({
-          type: "progress",
-          message: `waiting for agy sign-in (${Math.round(elapsedMs / 1000)}s)…`,
-        }),
-    });
+    let final: AgySetupStatus;
+    try {
+      final = await waitForSignIn({
+        cwd: options.cwd,
+        signal,
+        timeoutMs: options.timeoutMs,
+        onProgress: (elapsedMs) =>
+          interaction.notify({
+            type: "progress",
+            message: `waiting for agy sign-in (${Math.round(elapsedMs / 1000)}s)…`,
+          }),
+      });
+    } finally {
+      relay?.stop();
+    }
     if (final.state !== "ready") throw new Error(final.detail);
-    relay?.stop();
     interaction.notify({
       type: "info",
       message: `${final.detail}. Pi stores only a marker; your Google credentials stay with agy.`,

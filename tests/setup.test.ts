@@ -229,6 +229,38 @@ describe("agy login flow", () => {
     assert.match(ui.events.at(-1)!.message, /credentials stay with agy/);
   });
 
+  it("stops the sign-in relay when the wait is cancelled", async () => {
+    const controller = new AbortController();
+    let stopped = 0;
+    const setup = createAgySetup({
+      version: VERSION_OK,
+      models: SIGNED_OUT_ERROR,
+      now: () => 0,
+      sleep: async () => {
+        controller.abort();
+      },
+      relayLoginUrl: () => ({
+        url: Promise.resolve(undefined),
+        done: Promise.resolve({ relayed: false, authenticated: false, detail: "stopped" }),
+        stop: () => {
+          stopped += 1;
+        },
+      }),
+    });
+    await assert.rejects(
+      setup.login(
+        {
+          signal: controller.signal,
+          notify: () => undefined,
+          notifyUrl: () => undefined,
+        },
+        { cwd: "/p" },
+      ),
+      /cancelled/,
+    );
+    assert.equal(stopped, 1);
+  });
+
   it("rejects with the recovery text when the sign-in never arrives", async () => {
     const clock = fakeClock();
     const setup = createAgySetup({

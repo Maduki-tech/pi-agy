@@ -262,24 +262,28 @@ export async function showSetup(ctx: ExtensionCommandContext): Promise<void> {
       "info",
     );
     let relayHintShown = false;
-    const final = await setup.waitForSignIn({
-      cwd: ctx.cwd,
-      signal: ctx.signal,
-      timeoutMs: SETUP_COMMAND_WAIT_MS,
-      onProgress: (elapsedMs) => {
-        ctx.ui.setStatus(
-          "agy",
-          `agy: waiting for sign-in (${Math.round(elapsedMs / 1000)}s, up to ${Math.round(SETUP_COMMAND_WAIT_MS / 60_000)}m)…`,
-        );
-        // One nudge, not a stream of them: the browser path can legitimately
-        // take a while, and the manual command is the only other way in.
-        if (relay && !relayHintShown && elapsedMs > 20_000) {
-          relayHintShown = true;
-          ctx.ui.notify("Still waiting for agy's sign-in. If no browser opened, run `agy` in a terminal — this picks it up.", "info");
-        }
-      },
-    });
-    relay?.stop();
+    let final: Awaited<ReturnType<typeof setup.waitForSignIn>>;
+    try {
+      final = await setup.waitForSignIn({
+        cwd: ctx.cwd,
+        signal: ctx.signal,
+        timeoutMs: SETUP_COMMAND_WAIT_MS,
+        onProgress: (elapsedMs) => {
+          ctx.ui.setStatus(
+            "agy",
+            `agy: waiting for sign-in (${Math.round(elapsedMs / 1000)}s, up to ${Math.round(SETUP_COMMAND_WAIT_MS / 60_000)}m)…`,
+          );
+          // One nudge, not a stream of them: the browser path can legitimately
+          // take a while, and the manual command is the only other way in.
+          if (relay && !relayHintShown && elapsedMs > 20_000) {
+            relayHintShown = true;
+            ctx.ui.notify("Still waiting for agy's sign-in. If no browser opened, run `agy` in a terminal — this picks it up.", "info");
+          }
+        },
+      });
+    } finally {
+      relay?.stop();
+    }
     if (final.state !== "ready") {
       ctx.ui.notify(
         `agy setup: still not signed in after ${Math.round(SETUP_COMMAND_WAIT_MS / 60_000)} minutes. Run \`agy\` in a terminal to sign in, then /agy setup again. ${final.detail}`,
