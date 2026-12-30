@@ -7,7 +7,7 @@ for releases big enough to need them.
 
 ## Unreleased
 
-- Use `@juanbenjumea/pi-agent-runtime` 0.5.0 for the loopback MCP transport, bridge server, input budget, and bridge tool projection instead of bundling local copies.
+- Use `@juanbenjumea/pi-agent-runtime` 0.5.0 for the loopback MCP transport, bridge server, input budget, bridge tool projection, and text fingerprint instead of bundling local copies.
 
 ## 0.12.1
 

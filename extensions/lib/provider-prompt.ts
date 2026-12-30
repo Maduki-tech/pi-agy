@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { textFingerprint } from "@juanbenjumea/pi-agent-runtime";
 import { chmod, lstat, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -344,13 +345,9 @@ function makeImageRef(imagePaths?: Map<object, string>): (block: object) => stri
   };
 }
 
-/**
- * Deterministic fingerprint of one block of text (the system prompt), so a
- * prelude comparison can be persisted without storing the prompt itself.
- */
-export function textFingerprint(text: string): string {
-  return `s${text.length}-${createHash("sha256").update(text).digest("hex").slice(0, 16)}`;
-}
+/** Deterministic fingerprint of one block of text (the system prompt), so a
+ * prelude comparison can be persisted without storing the prompt itself. */
+export { textFingerprint };
 
 /**
  * Deterministic fingerprint of a transcript prefix so resumed turns can
