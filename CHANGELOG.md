@@ -5,6 +5,15 @@ reasoning belong in the commit body. Group by release only; themed subsections a
 for releases big enough to need them.
 -->
 
+## 0.12.1
+
+- Project skills in an untrusted checkout can no longer read files outside the checkout through a symlinked `SKILL.md`.
+- Token usage no longer charges a parked tool phase twice when the resumed phase reports only cumulative usage.
+- Ending a Pi session without a session id no longer cancels background runs owned by other sessions in the same process.
+- `/agy doctor` warns when `enabledModels` names a thinking level a model does not offer, and lists the available levels.
+- Cancelling sign-in now stops the agy sign-in relay instead of leaving it running until its timeout.
+- The MCP bridge caches skill discovery for 60 seconds, so tool listings and skill activation do not rescan skill files on every request.
+
 ## 0.12.0
 
 - **Changed default:** if the Pi tool bridge fails, a chat turn now stops before agy starts, instead of letting agy use its own shell and file tools without asking. Your next message tries again. Set `"providerBridgeFallback": true` for the old behavior.
