@@ -5,7 +5,7 @@ reasoning belong in the commit body. Group by release only; themed subsections a
 for releases big enough to need them.
 -->
 
-## Unreleased
+## 0.12.2
 
 - Use `@juanbenjumea/pi-agent-runtime` 0.5.0 for the loopback MCP transport, bridge server, input budget, bridge tool projection, and text fingerprint instead of bundling local copies.
 
