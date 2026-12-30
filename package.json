@@ -95,6 +95,6 @@
     "node": ">=22.19.0"
   },
   "dependencies": {
-    "@juanbenjumea/pi-agent-runtime": "0.4.0"
+    "@juanbenjumea/pi-agent-runtime": "0.5.0"
   }
 }

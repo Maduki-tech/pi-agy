@@ -16,8 +16,8 @@ import {
   McpServer,
   StreamableHTTPServerTransport,
   SESSION_HEADER,
-} from "../extensions/lib/mcp-transport.js";
-import type { ToolDefinition } from "../extensions/lib/mcp-transport.js";
+} from "@juanbenjumea/pi-agent-runtime/mcp";
+import type { ToolDefinition } from "@juanbenjumea/pi-agent-runtime/mcp";
 
 const TOOLS: ToolDefinition[] = [
   {

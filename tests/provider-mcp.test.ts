@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, it } from "node:test";
-import { StreamableHTTPServerTransport as BridgeTransport } from "../extensions/lib/mcp-transport.js";
+import { StreamableHTTPServerTransport as BridgeTransport } from "@juanbenjumea/pi-agent-runtime/mcp";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";

@@ -4,7 +4,7 @@ import {
   isBridgeInputWithinBudget,
   MAX_BRIDGE_INPUT_DEPTH,
   MAX_BRIDGE_INPUT_ELEMENTS,
-} from "../extensions/lib/bridge-input-budget.js";
+} from "@juanbenjumea/pi-agent-runtime/mcp";
 
 function chain(depth: number, kind: "array" | "object" | "mixed"): unknown {
   let value: unknown = null;

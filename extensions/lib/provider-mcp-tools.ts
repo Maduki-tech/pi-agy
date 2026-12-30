@@ -1,7 +1,7 @@
 /** Read-only workspace tools served by the Pi bridge, independent of transport sessions. */
 import * as path from "node:path";
 import { checkAgyUsage, formatAgyUsage } from "./cli.js";
-import type { CallToolResult, ToolDefinition } from "./mcp-transport.js";
+import type { CallToolResult, ToolDefinition } from "@juanbenjumea/pi-agent-runtime/mcp";
 import { loadProviderCatalogCache } from "./provider-catalog-store.js";
 import { FALLBACK_PROVIDER_MODELS, parseProviderCatalog, type AgyProviderModelEntry } from "./provider-models.js";
 import { READ_ONLY_BRIDGE_TOOL_NAMES } from "./provider-tools.js";
